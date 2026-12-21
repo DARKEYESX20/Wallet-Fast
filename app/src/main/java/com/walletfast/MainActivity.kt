@@ -25,6 +25,7 @@ import android.graphics.drawable.RippleDrawable
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.text.InputFilter
@@ -32,7 +33,9 @@ import android.text.InputType
 import android.util.Base64
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
@@ -381,6 +384,7 @@ class MainActivity : Activity() {
         "Couldn't save entry" to "Kayıt kaydedilemedi",
         "Couldn't delete account" to "Hesap silinemedi",
         "Delete month?" to "Ay silinsin mi?",
+        "Delete transaction?" to "İşlem silinsin mi?",
         "Couldn't delete month" to "Ay silinemedi",
         "Hold a month to delete it" to "Silmek için bir aya basılı tut",
         "No gallery app found" to "Galeri uygulaması bulunamadı",
@@ -437,6 +441,8 @@ class MainActivity : Activity() {
     private var swArmed = false
     private var pullOpen = false
     private var pullClose = false
+    private var openSwipeHolder: View? = null
+    private var closeOpenSwipe: (() -> Unit)? = null
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -492,6 +498,14 @@ class MainActivity : Activity() {
                 swY = ev.rawY
                 swT = ev.eventTime
                 swArmed = sheet == null && screen == 0
+                // tapping outside an open swiped transaction row closes it
+                openSwipeHolder?.let { h ->
+                    val loc = IntArray(2)
+                    h.getLocationOnScreen(loc)
+                    val inside = ev.rawX >= loc[0] && ev.rawX <= loc[0] + h.width &&
+                            ev.rawY >= loc[1] && ev.rawY <= loc[1] + h.height
+                    if (!inside) closeOpenSwipe?.invoke()
+                }
                 // "Hitting the wall": Opening/Closing only works when the top wall
                 val s = sv
                 pullOpen = sheet == null && screen == 0 && !edit && s != null && !s.canScrollVertically(-1)
@@ -1251,6 +1265,17 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
         }
     }
+
+    // crisp short haptic tick (WhatsApp-style swipe latch), API 26+ safe
+    private fun tick() {
+        if (!vibrate) return
+        try {
+            val v = getSystemService(Vibrator::class.java) ?: return
+            val amp = if (v.hasAmplitudeControl()) 130 else VibrationEffect.DEFAULT_AMPLITUDE
+            v.vibrate(VibrationEffect.createOneShot(12, amp))
+        } catch (e: Exception) {
+        }
+    }
     // ---------- edit mode: wobble + delete cross ----------
     private val jig = HashMap<View, ObjectAnimator>()
 
@@ -1387,6 +1412,31 @@ class MainActivity : Activity() {
         render()
     }
 
+    // removes a single transaction from history while keeping account balances unchanged
+    private fun requestDeleteTx(tx: Tx) {
+        val msg = if (lang == "tr")
+            "Bu kayıt geçmişten kalıcı olarak silinecek. Hesap bakiyesi değişmeyecek. (Parayı geri almak için Geri al'ı kullan.)"
+        else
+            "This entry will be permanently removed from history. Account balance won't change. (Use Undo to refund the amount.)"
+        openConfirm("Delete transaction?", msg, "Delete") { deleteTxKeepBalance(tx) }
+    }
+
+    private fun deleteTxKeepBalance(tx: Tx) {
+        if (!purgeTx(setOf(tx.id))) {
+            snack("Couldn't save entry")
+            return
+        }
+        if (tx.to >= 0) {
+            accOf(tx.acc)?.let { it.open = rnd(it, it.open - tx.amt) }
+            accOf(tx.to)?.let { it.open = rnd(it, it.open + inAmt(tx)) }
+        } else {
+            accOf(tx.acc)?.let { it.open = rnd(it, it.open + tx.amt) }
+        }
+        txs.remove(tx)
+        saveCfg(true)
+        render()
+    }
+
     private fun quit() {
         finishAndRemoveTask()
         android.os.Process.killProcess(android.os.Process.myPid())
@@ -1419,6 +1469,8 @@ class MainActivity : Activity() {
     private fun page() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(18), dp(14), dp(18), dp(48))
+        clipToPadding = false
+        clipChildren = false
     }
 
     // custom on/off switch (knob slides, track color fades)
@@ -1484,6 +1536,8 @@ class MainActivity : Activity() {
     // only the content is rebuilt, so the scroll position stays where it was
     private fun render() {
         if (sheet != null) closeSheet()
+        openSwipeHolder = null
+        closeOpenSwipe = null
         val s = sv ?: return
         s.removeAllViews()
         val v = when (screen) {
@@ -1865,8 +1919,12 @@ class MainActivity : Activity() {
                 c.isClickable = false
                 val h = FrameLayout(this)
                 h.addView(c, FrameLayout.LayoutParams(MATCH, WRAP))
+                var removing = false
                 h.addView(
                     delBadge {
+                        if (removing) return@delBadge
+                        removing = true
+                        h.isClickable = false
                         stopJiggle(h)
                         h.animate().alpha(0f).scaleX(0.8f).scaleY(0.8f)
                             .setDuration(DUR).setInterpolator(easeOut)
@@ -1874,7 +1932,7 @@ class MainActivity : Activity() {
                     },
                     FrameLayout.LayoutParams(dp(32), dp(32), Gravity.TOP or Gravity.END)
                 )
-                h.setOnClickListener { openTplEditor(idx) }
+                h.setOnClickListener { if (!removing) openTplEditor(idx) }
                 cards.add(h)
                 dragSort(h, idx, cards, 1.4f) { f, to ->
                     val m = tpls.removeAt(f)
@@ -2020,13 +2078,70 @@ class MainActivity : Activity() {
         return r
     }
 
+    // small canvas-drawn icons for swiped transaction row actions (0 = undo arrow, 1 = trash can)
+    private fun rowActionIcon(kind: Int, tint: Int): View = object : View(this@MainActivity) {
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = tint
+            style = Paint.Style.STROKE
+            strokeWidth = resources.displayMetrics.density * 1.9f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+
+        override fun onDraw(c: Canvas) {
+            val cx = width / 2f
+            val cy = height / 2f
+            val u = width * 0.34f
+            val path = Path()
+            if (kind == 0) {
+                // curved undo arrow pointing left
+                path.moveTo(cx - u, cy - 0.25f * u)
+                path.lineTo(cx + 0.15f * u, cy - 0.25f * u)
+                path.quadTo(cx + 1.05f * u, cy - 0.25f * u, cx + 1.05f * u, cy + 0.35f * u)
+                path.quadTo(cx + 1.05f * u, cy + 0.85f * u, cx + 0.2f * u, cy + 0.85f * u)
+                path.moveTo(cx - 0.45f * u, cy - 0.8f * u)
+                path.lineTo(cx - u, cy - 0.25f * u)
+                path.lineTo(cx - 0.45f * u, cy + 0.3f * u)
+            } else {
+                // minimalist trash can
+                path.moveTo(cx - 0.35f * u, cy - 0.9f * u)
+                path.lineTo(cx + 0.35f * u, cy - 0.9f * u)
+                path.moveTo(cx - 0.9f * u, cy - 0.55f * u)
+                path.lineTo(cx + 0.9f * u, cy - 0.55f * u)
+                path.moveTo(cx - 0.65f * u, cy - 0.55f * u)
+                path.lineTo(cx - 0.5f * u, cy + 0.9f * u)
+                path.lineTo(cx + 0.5f * u, cy + 0.9f * u)
+                path.lineTo(cx + 0.65f * u, cy - 0.55f * u)
+                path.moveTo(cx - 0.2f * u, cy - 0.15f * u)
+                path.lineTo(cx - 0.16f * u, cy + 0.5f * u)
+                path.moveTo(cx + 0.2f * u, cy - 0.15f * u)
+                path.lineTo(cx + 0.16f * u, cy + 0.5f * u)
+            }
+            c.drawPath(path, p)
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
     private fun txRow(tx: Tx, df: SimpleDateFormat): View {
+        val btnW = dp(50)
+        val revealW = btnW * 2
+        val revealF = revealW.toFloat()
+
+        val holder = FrameLayout(this).apply {
+            background = box(CARD)
+            clipToOutline = true
+            outlineProvider = roundOutline
+        }
+
+        val padH = dp(14)
+        val padV = dp(10)
         val r = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(8), dp(8), dp(8))
+            setPadding(padH, padV, padH, padV)
             background = box(CARD)
         }
+
         val xfer = tx.to >= 0
         // quick-add entries can have an empty note: the title then falls back to Income / Expense / Transfer
         val cn = catName(tx.cat)
@@ -2043,35 +2158,357 @@ class MainActivity : Activity() {
         val from = accOf(tx.acc)?.name ?: ""
         val place = if (xfer) from + " → " + (accOf(tx.to)?.name ?: "") else from
         val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        info.addView(tv(title, 15f, TEXT, false, user = true))
-        info.addView(tv(tag + place + " · " + df.format(Date(tx.t)), 12f, SUB, false, true))
+        info.addView(tv(title, 15f, TEXT, false, user = true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        info.addView(tv(tag + place + " · " + df.format(Date(tx.t)), 12f, SUB, false, true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
         r.addView(info, lp(0, WRAP, 1f))
-        r.addView(
-            tv(
-                if (xfer) xferText(tx) else sgnA(accOf(tx.acc), tx.amt), 15f,
-                if (xfer) PURPLE else if (tx.amt == 0.0) SUB else if (tx.amt < 0) DANGER else ACCENT, true
-            )
-        )
-        r.addView(tv("Undo", 13f, SUB).apply {
-            setPadding(dp(14), dp(10), dp(6), dp(10))
-            setOnClickListener {
-                isClickable = false // no double undo while the row slides out
-                r.animate().alpha(0f).translationX(dp(40).toFloat()).setDuration(UNDO_DUR).setInterpolator(easeOut)
-                    .withEndAction { undo(tx) }
-                    .start()
+        val amtTv = tv(
+            if (xfer) xferText(tx) else sgnA(accOf(tx.acc), tx.amt), 15f,
+            if (xfer) PURPLE else if (tx.amt == 0.0) SUB else if (tx.amt < 0) DANGER else ACCENT, true
+        ).apply {
+            maxLines = 1
+            setPadding(dp(8), 0, 0, 0)
+        }
+        r.addView(amtTv)
+        holder.addView(r, FrameLayout.LayoutParams(MATCH, WRAP))
+
+        // Right-side compact drawer slides in smoothly while the amount glides left beside it (never hidden)
+        // and the whole card physically shifts left into the margin (WhatsApp feel) then springs back to 0
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.INVISIBLE
+        }
+
+        fun actionBtn(kind: Int, label: String, bgColor: Int, onClick: () -> Unit): LinearLayout {
+            val b = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setBackgroundColor(bgColor)
+                setOnClickListener { onClick() }
+            }
+            b.addView(rowActionIcon(kind, WHITE), lp(dp(17), dp(17)))
+            b.addView(tv(label, 10f, WHITE, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(2), 0, 0)
+            }, lp(WRAP, WRAP))
+            pressFx(b, 0.9f)
+            return b
+        }
+
+        var busy = false
+        var cardX = 0f          // physical horizontal shift of the whole card (always springs back to 0)
+        var cardVel = 0f
+        var curOpen = 0f        // 0 = drawer closed, revealF = drawer open
+        var openVel = 0f
+        var openTarget = 0f
+        var lastPadR = padH
+        var spRunning = false
+        var spLastMs = 0L
+
+        fun applyVisuals(cx: Float, op: Float) {
+            cardX = cx
+            curOpen = op
+            holder.translationX = cx
+            val clampedOp = op.coerceIn(0f, revealF)
+            val padR = if (clampedOp <= 0.5f) padH else padH + Math.round(clampedOp)
+            if (padR != lastPadR) {
+                lastPadR = padR
+                r.setPadding(padH, padV, padR, padV)
+            }
+            if (clampedOp <= 0.5f) {
+                if (actions.visibility != View.INVISIBLE) actions.visibility = View.INVISIBLE
+                return
+            }
+            if (actions.visibility != View.VISIBLE) actions.visibility = View.VISIBLE
+            actions.translationX = revealF - clampedOp
+        }
+
+        val spTick = object : Runnable {
+            override fun run() {
+                if (!spRunning) return
+                val now = SystemClock.uptimeMillis()
+                val totalDt = ((now - spLastMs) / 1000f).coerceIn(0.001f, 0.032f)
+                spLastMs = now
+                val steps = if (totalDt > 0.010f) 2 else 1
+                val dt = totalDt / steps
+                var cx = cardX
+                var cv = cardVel
+                var ox = curOpen
+                var ov = openVel
+                // Card always springs back to 0 (WhatsApp bounce-back); drawer snaps fast to openTarget
+                val kCard = 620f
+                val dCard = 40f
+                val kOpen = 780f
+                val dOpen = 54f
+                for (i in 0 until steps) {
+                    val ac = -kCard * cx - dCard * cv
+                    cv += ac * dt
+                    cx += cv * dt
+
+                    val ao = -kOpen * (ox - openTarget) - dOpen * ov
+                    ov += ao * dt
+                    ox += ov * dt
+                    if (ox < 0f) { ox = 0f; ov = 0f }
+                    if (ox > revealF) { ox = revealF; ov = 0f }
+                }
+                cardVel = cv
+                openVel = ov
+                val cardDone = Math.abs(cx) < 0.35f && Math.abs(cv) < 12f
+                val openDone = Math.abs(ox - openTarget) < 0.35f && Math.abs(ov) < 12f
+                if (cardDone && openDone) {
+                    spRunning = false
+                    cardVel = 0f
+                    openVel = 0f
+                    applyVisuals(0f, openTarget)
+                } else {
+                    applyVisuals(if (cardDone) 0f else cx, if (openDone) openTarget else ox)
+                    r.postOnAnimation(this)
+                }
+            }
+        }
+
+        fun stopSpring() {
+            if (spRunning) {
+                spRunning = false
+                r.removeCallbacks(spTick)
+            }
+        }
+
+        fun startSpring(targetOpen: Float, initCardVel: Float, initOpenVel: Float) {
+            stopSpring()
+            openTarget = targetOpen
+            val maxV = dp(2400).toFloat()
+            cardVel = initCardVel.coerceIn(-maxV, maxV)
+            openVel = initOpenVel.coerceIn(-maxV, maxV)
+            spLastMs = SystemClock.uptimeMillis()
+            spRunning = true
+            r.postOnAnimation(spTick)
+        }
+
+        fun closeRow(initCardVel: Float = 0f, initOpenVel: Float = 0f) {
+            if (openSwipeHolder === holder) {
+                openSwipeHolder = null
+                closeOpenSwipe = null
+            }
+            startSpring(0f, initCardVel, initOpenVel)
+        }
+
+        val undoBtn = actionBtn(0, "Undo", 0xFF2B2B32.toInt()) {
+            if (busy) return@actionBtn
+            busy = true
+            stopSpring()
+            if (openSwipeHolder === holder) {
+                openSwipeHolder = null
+                closeOpenSwipe = null
+            }
+            holder.animate().alpha(0f).translationX(dp(40).toFloat()).setDuration(UNDO_DUR).setInterpolator(easeOut)
+                .withEndAction { undo(tx) }
+                .start()
+        }
+        val delBtn = actionBtn(1, "Delete", DANGER) {
+            if (busy) return@actionBtn
+            closeRow()
+            requestDeleteTx(tx)
+        }
+        actions.addView(undoBtn, lp(btnW, MATCH))
+        actions.addView(delBtn, lp(btnW, MATCH))
+        holder.addView(actions, FrameLayout.LayoutParams(revealW, MATCH, Gravity.END))
+
+        // WhatsApp-style swipe: card physically slides left with elastic feel + haptic tick at latch,
+        // then springs right back to its original place on release while the compact buttons snap open
+        val slop = dp(6).toFloat()
+        val latchDrag = dp(24).toFloat()     // raw thumb movement needed to latch (~3 mm)
+        val maxCardPull = dp(18).toFloat()   // stays cleanly inside the 18dp screen margin (never clipped)
+        val flickVel = dp(180).toFloat()
+        var downX = 0f
+        var downY = 0f
+        var dragStartX = 0f
+        var startWasOpen = false
+        var latched = false
+        var dragging = false
+        var lockedOut = false
+        var longFired = false
+        var vt: VelocityTracker? = null
+
+        fun addRawMovement(e: MotionEvent) {
+            val copy = MotionEvent.obtain(e)
+            copy.setLocation(e.rawX, e.rawY)
+            vt?.addMovement(copy)
+            copy.recycle()
+        }
+
+        fun dropVt() {
+            vt?.recycle()
+            vt = null
+        }
+
+        val pressRun = Runnable {
+            if (!dragging && !lockedOut && curOpen == 0f) {
+                r.animate().scaleX(0.98f).scaleY(0.98f).setDuration(DOWN_DUR).setInterpolator(ease).start()
+            }
+        }
+        val longRun = Runnable {
+            if (!dragging && !lockedOut && curOpen == 0f) {
+                longFired = true
+                r.animate().scaleX(1f).scaleY(1f).setDuration(DUR).setInterpolator(ease).start()
+                buzz()
+                openTxEditor(tx)
+            }
+        }
+
+        r.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) {
+                stopSpring()
+                dropVt()
+                v.removeCallbacks(pressRun)
+                v.removeCallbacks(longRun)
             }
         })
-        // hold a row to edit it (same sheet as quick add, filled in)
-        r.isHapticFeedbackEnabled = false
-        r.setOnLongClickListener { buzz(); openTxEditor(tx); true }
-        pressFx(r, 0.98f)
+
+        r.setOnTouchListener { v, e ->
+            if (busy) return@setOnTouchListener true
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    stopSpring()
+                    dropVt()
+                    vt = VelocityTracker.obtain()
+                    addRawMovement(e)
+                    downX = e.rawX
+                    downY = e.rawY
+                    startWasOpen = curOpen > dp(8)
+                    latched = startWasOpen
+                    dragging = false
+                    lockedOut = false
+                    longFired = false
+                    if (openSwipeHolder != null && openSwipeHolder !== holder) closeOpenSwipe?.invoke()
+                    if (startWasOpen || curOpen > 0f) {
+                        swArmed = false
+                    } else {
+                        v.postDelayed(pressRun, 110L)
+                        v.postDelayed(longRun, 450L)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    addRawMovement(e)
+                    val dx = e.rawX - downX
+                    val dy = e.rawY - downY
+                    if (!dragging && !lockedOut) {
+                        if (Math.abs(dy) > slop && Math.abs(dy) > Math.abs(dx) * 1.1f) {
+                            lockedOut = true
+                            v.removeCallbacks(pressRun)
+                            v.removeCallbacks(longRun)
+                            if (v.scaleX != 1f) v.animate().scaleX(1f).scaleY(1f).setDuration(DUR).setInterpolator(ease).start()
+                            if (curOpen > 0f) closeRow()
+                            return@setOnTouchListener false
+                        } else if (Math.abs(dx) > slop && Math.abs(dx) >= Math.abs(dy)) {
+                            if (dx < 0f || startWasOpen) {
+                                dragging = true
+                                dragStartX = e.rawX
+                                v.removeCallbacks(pressRun)
+                                v.removeCallbacks(longRun)
+                                if (v.scaleX != 1f) v.animate().scaleX(1f).scaleY(1f).setDuration(60L).start()
+                                swArmed = false
+                                v.parent?.requestDisallowInterceptTouchEvent(true)
+                            } else {
+                                lockedOut = true
+                                v.removeCallbacks(pressRun)
+                                v.removeCallbacks(longRun)
+                                if (v.scaleX != 1f) v.animate().scaleX(1f).scaleY(1f).setDuration(DUR).setInterpolator(ease).start()
+                                return@setOnTouchListener false
+                            }
+                        }
+                    }
+                    if (dragging) {
+                        val delta = e.rawX - dragStartX   // negative = pulling left, positive = pushing right
+                        if (!startWasOpen) {
+                            val pull = (-delta).coerceAtLeast(0f)
+                            // Smooth WhatsApp rubber-band shift inside the 18dp margin (card left edge stays fully visible)
+                            val nextCardX = -(pull * maxCardPull) / (pull + dp(16))
+                            // Drawer peeks smoothly as you pull
+                            val nextOpen = ((pull / (latchDrag * 1.8f)).coerceIn(0f, 1f)) * revealF
+                            if (!latched && pull >= latchDrag) {
+                                latched = true
+                                tick()
+                            } else if (latched && pull < latchDrag * 0.65f) {
+                                latched = false
+                            }
+                            applyVisuals(nextCardX, nextOpen)
+                        } else {
+                            // Already open: swiping right nudges card gently right and slides drawer closed
+                            val push = delta.coerceAtLeast(0f)
+                            val pull = (-delta).coerceAtLeast(0f)
+                            val nextCardX = if (push > 0f) {
+                                (push * dp(16)) / (push + dp(20))
+                            } else {
+                                -(pull * dp(14)) / (pull + dp(24))
+                            }
+                            val nextOpen = (revealF - push * 1.4f).coerceIn(0f, revealF)
+                            applyVisuals(nextCardX, nextOpen)
+                        }
+                        return@setOnTouchListener true
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.removeCallbacks(pressRun)
+                    v.removeCallbacks(longRun)
+                    if (v.scaleX != 1f) v.animate().scaleX(1f).scaleY(1f).setDuration(DUR).setInterpolator(ease).start()
+                    var vx = 0f
+                    if (e.actionMasked == MotionEvent.ACTION_UP) {
+                        addRawMovement(e)
+                        vt?.computeCurrentVelocity(1000)
+                        vx = vt?.xVelocity ?: 0f
+                    }
+                    dropVt()
+                    if (dragging) {
+                        dragging = false
+                        swArmed = false
+                        val pull = (dragStartX - e.rawX).coerceAtLeast(0f)
+                        val push = (e.rawX - dragStartX).coerceAtLeast(0f)
+                        val open = if (e.actionMasked != MotionEvent.ACTION_UP) {
+                            startWasOpen
+                        } else if (!startWasOpen) {
+                            vx < -flickVel || pull >= latchDrag
+                        } else {
+                            !(vx > flickVel || push >= latchDrag)
+                        }
+                        // Give the card a subtle physical velocity impulse on quick flicks, then spring back to 0
+                        val kickVel = (vx * 0.22f).coerceIn(-dp(700).toFloat(), dp(700).toFloat())
+                        if (open) {
+                            if (!startWasOpen && !latched) tick()
+                            openSwipeHolder = holder
+                            closeOpenSwipe = { closeRow() }
+                            startSpring(revealF, kickVel, Math.max(0f, -vx * 1.2f))
+                        } else {
+                            closeRow(kickVel, Math.min(0f, -vx * 1.2f))
+                        }
+                        true
+                    } else if (!lockedOut && !longFired && e.actionMasked == MotionEvent.ACTION_UP && startWasOpen) {
+                        closeRow()
+                        true
+                    } else {
+                        if (cardX != 0f || (curOpen > 0f && !startWasOpen)) closeRow()
+                        false
+                    }
+                }
+                else -> false
+            }
+        }
+
         // only the row that was just added fades in; the rest stay still
         if (tx.id == newTxId) {
-            r.alpha = 0f
-            r.translationY = -dp(8).toFloat()
-            r.post { r.animate().alpha(1f).translationY(0f).setDuration(DUR).setInterpolator(ease).start() }
+            holder.alpha = 0f
+            holder.translationY = -dp(8).toFloat()
+            holder.post { holder.animate().alpha(1f).translationY(0f).setDuration(DUR).setInterpolator(ease).start() }
         }
-        return r
+        return holder
     }
 
     private fun buildHistory(root: LinearLayout) {
@@ -2738,10 +3175,13 @@ class MainActivity : Activity() {
         tpls.forEach { t -> t.img?.let { keep.add(it) } }
         imgDir().listFiles()?.forEach { f -> if (f.name !in keep) f.delete() }
         bmpCache.clear()
+        fold.clear()
+        shown.clear()
         lastTapIdx = -1
         edit = false
         tab = 0
         screen = 0
+        shownKey = -1      // rebuild the bottom bar too (backup may be in another language)
         render()
         snack("Data imported")
     }
@@ -4098,6 +4538,7 @@ class MainActivity : Activity() {
             // the last remaining account can't be deleted
             onDelete = if (canDelete(a)) ({ requestDeleteAccount(a) }) else null,
             style = st,
+            defaultNeg = false,
             accOpts = if (canOpt) ao else null
         ) { nm, v, _ ->
             if (nm.isNotEmpty()) a.name = nm
@@ -4174,6 +4615,13 @@ class MainActivity : Activity() {
             else if (old.amt == 0.0) null
             else if (old.ask == 1) -old.amt
             else old.amt
+        val oldCatKind = cats.firstOrNull { it.id == oldCat }?.kind
+        val defNeg = when {
+            old == null -> true
+            old.ask != 0 -> old.ask != 2
+            oldCatKind != null -> oldCatKind == 1
+            else -> true
+        }
         openEditor(
             title = if (old == null) "New Template" else "Edit Template",
             nameHint = "Name",
@@ -4193,13 +4641,13 @@ class MainActivity : Activity() {
             }),
             accSel = if (old == null) -1 else old.acc.let { if (accOf(it) != null) it else -1 },
             style = st,
-            defaultNeg = old == null || old.ask != 2,
+            defaultNeg = defNeg,
             askRef = askRef,
             catRef = catRef
         ) { nm0, v, a ->
             val nm = if (nm0.isEmpty()) untitled(idx) else nm0
             val ask = if (askRef[0]) (if (askRef[1]) 1 else 2) else 0
-            val amt = if (ask != 0) Math.abs(v) else v
+            val amt = if (ask != 0) Math.abs(v) else if (v == 0.0) 0.0 else v
             // old photo is no longer used -> free the file
             if (origImg != null && origImg != st.img) deleteImg(origImg)
             if (isNew) {
@@ -4594,7 +5042,7 @@ class MainActivity : Activity() {
         val f = frame ?: return
         if (sheet != null) return
 
-        var neg = if (amount == null) defaultNeg else amount < 0
+        var neg = if (amount == null || amount == 0.0) defaultNeg else amount < 0
         val buf = StringBuilder(if (amount == null) "" else raw(Math.abs(amount)))
         var pick = accSel ?: -1   // -1 = follow the active account
 
@@ -4721,7 +5169,7 @@ class MainActivity : Activity() {
             sh.addView(tv("Charged from", 12f, SUB).apply { setPadding(dp(2), dp(12), 0, dp(4)) })
             val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             val opts = ArrayList<Pair<Int, String>>()
-            opts.add(Pair(-1, "Active account"))
+            opts.add(Pair(-1, s("Active account")))
             for (a in accs) if (!a.sav) opts.add(Pair(a.id, a.name))
             for (o in opts) {
                 val id = o.first
@@ -4740,6 +5188,8 @@ class MainActivity : Activity() {
             }
             sh.addView(hs, lp(MATCH, WRAP))
             styleChips()
+            val sel = chipIds.indexOf(pick)
+            if (sel > 0) hs.post { hs.scrollTo(Math.max(0, chips[sel].left - dp(40)), 0) }
         }
 
         // category (templates only)
