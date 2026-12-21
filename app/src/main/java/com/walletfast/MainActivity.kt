@@ -3544,28 +3544,17 @@ class MainActivity : Activity() {
         val chipsFrom = ArrayList<TextView>()
         val chipsTo = ArrayList<TextView>()
 
-        fun scrollRow(label: String, chips: ArrayList<TextView>): Pair<LinearLayout, HorizontalScrollView> {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            row.addView(rowLabel(label, 0), lp(dp(60), WRAP))
-            val inner = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            for (a in qt) {
-                val chip = chipView(a.name, true)
-                chips.add(chip)
-                inner.addView(chip, lp(WRAP, WRAP).apply { setMargins(0, 0, dp(6), 0) })
-            }
-            val hs = HorizontalScrollView(this).apply {
-                isHorizontalScrollBarEnabled = false
-                addView(inner)
-            }
-            row.addView(hs, lp(0, WRAP, 1f))
-            return Pair(row, hs)
+        fun xferAccRow(label: String, chips: ArrayList<TextView>): Pair<LinearLayout, HorizontalScrollView?> {
+            for (a in qt) chips.add(chipView(a.name, true))
+            val view = accRowsView(chips, avail)
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(rowLabel(label, 7), lp(dp(60), WRAP))
+            row.addView(view, lp(0, WRAP, 1f))
+            return Pair(row, view as? HorizontalScrollView)
         }
 
-        val (rowFrom, hsFrom) = scrollRow("From", chipsFrom)
-        val (rowTo, hsTo) = scrollRow("To", chipsTo)
+        val (rowFrom, hsFrom) = xferAccRow("From", chipsFrom)
+        val (rowTo, hsTo) = xferAccRow("To", chipsTo)
         for (r in listOf(rowFrom, rowTo)) {
             sh.addView(r, lp(MATCH, WRAP).apply { setMargins(0, dp(10), 0, 0) })
         }
@@ -3891,7 +3880,7 @@ class MainActivity : Activity() {
                 err.visibility = View.VISIBLE
                 return@setOnClickListener
             }
-            if (mixed() && buf2.isEmpty()) {
+            if (buf.isEmpty() || (mixed() && buf2.isEmpty())) {
                 err.text = s("Enter an amount")
                 err.visibility = View.VISIBLE
                 return@setOnClickListener
@@ -4357,14 +4346,14 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             background = tap(c)
             setOnClickListener {
-                val v = r2(buf.toString().toDoubleOrNull() ?: 0.0)
-                if (v == 0.0) {
+                if (buf.isEmpty()) {
                     err.text = s("Enter an amount")
                     err.visibility = View.VISIBLE
                     return@setOnClickListener
                 }
+                val v = r2(buf.toString().toDoubleOrNull() ?: 0.0)
                 closeSheet()
-                addTx(t.label, if (expense) -v else v, accId, -1, t.cat, tpl = t.id)
+                addTx(t.label, if (expense && v != 0.0) -v else v, accId, -1, t.cat, tpl = t.id)
                 buzz()
                 if (autoClose) quit() else render()
             }
