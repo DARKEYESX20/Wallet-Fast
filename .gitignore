@@ -7,3 +7,5 @@ build/
 *.keystore
 *.apk
 *.aab
+AGENTS.md
+project_memory/
