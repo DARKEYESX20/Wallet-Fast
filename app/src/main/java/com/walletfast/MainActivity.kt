@@ -1332,10 +1332,17 @@ class MainActivity : Activity() {
         jig.remove(v)?.cancel()
     }
 
-    // small red circle with a white cross (top-right corner of a card in edit mode)
-    private fun delBadge(onClick: () -> Unit): View {
+    // small red circle with a white cross (top-right corner of a card in edit mode).
+    // When twoTap is true, first tap arms it (? + slight pop) and second tap deletes.
+    private fun delBadge(twoTap: Boolean = false, onClick: () -> Unit): View {
         val host = FrameLayout(this)   // 32dp touch area around a 20dp circle
-        val dot = object : View(this@MainActivity) {
+        val circle = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(DANGER)
+            }
+        }
+        val cross = object : View(this@MainActivity) {
             private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = WHITE
                 style = Paint.Style.STROKE
@@ -1349,14 +1356,31 @@ class MainActivity : Activity() {
                 c.drawLine(width - m, m, m, height - m, p)
             }
         }
-        dot.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(DANGER)
+        val qTv = tv("?", 12f, WHITE, true, user = true).apply {
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 12f)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
         }
-        host.addView(dot, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
-        host.setOnClickListener { onClick() }
+        circle.addView(cross, FrameLayout.LayoutParams(MATCH, MATCH))
+        circle.addView(qTv, FrameLayout.LayoutParams(MATCH, MATCH))
+        host.addView(circle, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+        var armed = !twoTap
+        host.setOnClickListener {
+            if (!armed) {
+                armed = true
+                cross.visibility = View.GONE
+                qTv.visibility = View.VISIBLE
+                circle.animate().scaleX(1.18f).scaleY(1.18f).setDuration(DUR).setInterpolator(ease).start()
+            } else {
+                onClick()
+            }
+        }
         pressFx(host, 0.85f)
         return host
+    }
+
+    private fun tplTxCount(t: Tpl): Int = txs.count {
+        it.to < 0 && (it.tpl == t.id || (it.tpl.isEmpty() && t.label.isNotEmpty() && it.label == t.label))
     }
 
     private fun deleteTpl(t: Tpl) {
@@ -1950,8 +1974,9 @@ class MainActivity : Activity() {
                 val h = FrameLayout(this)
                 h.addView(c, FrameLayout.LayoutParams(MATCH, WRAP))
                 var removing = false
+                val twoTap = tplTxCount(t) > 0
                 h.addView(
-                    delBadge {
+                    delBadge(twoTap) {
                         if (removing) return@delBadge
                         removing = true
                         h.isClickable = false
@@ -4690,12 +4715,8 @@ class MainActivity : Activity() {
             startOnName = isNew,
             requireName = false,
             requireAmount = false,
-            onDelete = if (isNew) null else ({
-                origImg?.let { deleteImg(it) }
-                tpls.removeAt(idx)
-                saveCfg()
-                render()
-            }),
+            onDelete = old?.let { t -> { deleteTpl(t) } },
+            delTwoTap = old != null && tplTxCount(old) > 0,
             accSel = if (old == null) -1 else old.acc.let { if (accOf(it) != null) it else -1 },
             style = st,
             defaultNeg = defNeg,
@@ -5088,6 +5109,7 @@ class MainActivity : Activity() {
         requireName: Boolean,
         requireAmount: Boolean,
         onDelete: (() -> Unit)?,
+        delTwoTap: Boolean = false,
         accSel: Int? = null,
         style: Style? = null,
         defaultNeg: Boolean = true,
@@ -5141,10 +5163,25 @@ class MainActivity : Activity() {
         }
         head.addView(tv(title, 18f, TEXT, true), lp(0, WRAP, 1f))
         if (onDelete != null) {
-            head.addView(tv("Delete", 14f, DANGER, true).apply {
+            val delBtn = tv("Delete", 14f, DANGER, true).apply {
                 setPadding(dp(12), dp(8), dp(4), dp(8))
-                setOnClickListener { closeSheet(); onDelete() }
-            })
+            }
+            var armed = !delTwoTap
+            delBtn.setOnClickListener {
+                if (!armed) {
+                    armed = true
+                    delBtn.text = s("Delete") + "?"
+                    delBtn.setPadding(dp(12), dp(6), dp(12), dp(6))
+                    delBtn.background = GradientDrawable().apply {
+                        setColor(0x2E991B1B)
+                        cornerRadius = dp(12).toFloat()
+                    }
+                } else {
+                    closeSheet()
+                    onDelete()
+                }
+            }
+            head.addView(delBtn)
         }
         sh.addView(head)
 
