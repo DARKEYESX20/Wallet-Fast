@@ -1257,6 +1257,17 @@ class MainActivity : Activity() {
         }
     }
 
+    private val txOutline = object : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: Outline) {
+            outline.setRoundRect(0, 0, view.width, view.height, dp(14).toFloat())
+        }
+    }
+
+    private fun txBox(fill: Int) = GradientDrawable().apply {
+        setColor(fill)
+        cornerRadius = dp(14).toFloat()
+    }
+
     private fun lp(w: Int, h: Int, wt: Float = 0f) = LinearLayout.LayoutParams(w, h, wt)
 
     // Press feedback: view shrinks slightly while the finger is down, eases back on release/cancel.
@@ -2073,12 +2084,12 @@ class MainActivity : Activity() {
         val r = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(10), dp(12), dp(10))
-            background = tap(CARD, BORDER)
+            setPadding(dp(15), dp(11), dp(13), dp(11))
+            background = tap(0xFF1A1A1E.toInt(), BORDER)
             setOnClickListener { onClick() }
         }
         val l = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        l.addView(tv(title, 15f, TEXT, true))
+        l.addView(tv(title, 15.5f, TEXT, true))
         l.addView(tv(sub, 12f, SUB))
         r.addView(l, lp(0, WRAP, 1f))
         val s = LinearLayout(this).apply {
@@ -2150,18 +2161,18 @@ class MainActivity : Activity() {
         val revealF = revealW.toFloat()
 
         val holder = FrameLayout(this).apply {
-            background = box(CARD)
+            background = txBox(CARD)
             clipToOutline = true
-            outlineProvider = roundOutline
+            outlineProvider = txOutline
         }
 
-        val padH = dp(14)
-        val padV = dp(10)
+        val padH = dp(13)
+        val padV = dp(8)
         val r = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(padH, padV, padH, padV)
-            background = box(CARD)
+            background = txBox(CARD)
         }
 
         val xfer = tx.to >= 0
@@ -2180,17 +2191,17 @@ class MainActivity : Activity() {
         val from = accOf(tx.acc)?.name ?: ""
         val place = if (xfer) from + " → " + (accOf(tx.to)?.name ?: "") else from
         val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        info.addView(tv(title, 15f, TEXT, false, user = true).apply {
+        info.addView(tv(title, 14.5f, TEXT, false, user = true).apply {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
-        info.addView(tv(tag + place + " · " + df.format(Date(tx.t)), 12f, SUB, false, true).apply {
+        info.addView(tv(tag + place + " · " + df.format(Date(tx.t)), 11.5f, SUB, false, true).apply {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
         r.addView(info, lp(0, WRAP, 1f))
         val amtTv = tv(
-            if (xfer) xferText(tx) else sgnA(accOf(tx.acc), tx.amt), 15f,
+            if (xfer) xferText(tx) else sgnA(accOf(tx.acc), tx.amt), 14.5f,
             if (xfer) PURPLE else if (tx.amt == 0.0) SUB else if (tx.amt < 0) DANGER else ACCENT, true
         ).apply {
             maxLines = 1
@@ -2213,7 +2224,7 @@ class MainActivity : Activity() {
                 setBackgroundColor(bgColor)
                 setOnClickListener { onClick() }
             }
-            b.addView(rowActionIcon(kind, WHITE), lp(dp(17), dp(17)))
+            b.addView(rowActionIcon(kind, WHITE), lp(dp(16), dp(16)))
             b.addView(tv(label, 10f, WHITE, true).apply {
                 setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 10f)
                 maxLines = 1
@@ -2577,29 +2588,30 @@ class MainActivity : Activity() {
                     true
                 }
             }
-            root.addView(row, lp(MATCH, WRAP).apply { setMargins(indent, dp(4), 0, 0) })
+            // Month card is slightly wider than its child transactions (-6dp vs -1dp into the 18dp page padding)
+            root.addView(row, lp(MATCH, WRAP).apply { setMargins(indent - dp(6), dp(6), -dp(6), 0) })
             if (open) {
                 val lim = shown[key] ?: PAGE
                 for (x in list.take(lim)) {
-                    root.addView(txRow(x, df), lp(MATCH, WRAP).apply { setMargins(indent, dp(4), 0, 0) })
+                    root.addView(txRow(x, df), lp(MATCH, WRAP).apply { setMargins(indent - dp(1), dp(4), -dp(1), 0) })
                 }
                 if (list.size > lim) {
                     val more = tv(if (lang == "tr") "Daha fazla göster (${list.size - lim} kaldı)" else "Show more (${list.size - lim} left)", 13f, SUB, true).apply {
                         gravity = Gravity.CENTER
-                        setPadding(dp(12), dp(12), dp(12), dp(12))
-                        background = tap(KEY)
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                        background = RippleDrawable(ColorStateList.valueOf(0x26FFFFFF), txBox(KEY), null)
                         setOnClickListener {
                             shown[key] = Int.MAX_VALUE   // show everything in this month
                             render()
                         }
                     }
                     pressFx(more, 0.97f)
-                    root.addView(more, lp(MATCH, WRAP).apply { setMargins(indent, dp(4), 0, 0) })
+                    root.addView(more, lp(MATCH, WRAP).apply { setMargins(indent - dp(1), dp(4), -dp(1), 0) })
                 } else if (list.size > PAGE) {
                     val less = tv("Show less", 13f, SUB, true).apply {
                         gravity = Gravity.CENTER
-                        setPadding(dp(12), dp(12), dp(12), dp(12))
-                        background = tap(KEY)
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                        background = RippleDrawable(ColorStateList.valueOf(0x26FFFFFF), txBox(KEY), null)
                         setOnClickListener {
                             fold[fk] = false             // close the whole month
                             foldAnim = fk                // its arrow turns back down
@@ -2608,7 +2620,7 @@ class MainActivity : Activity() {
                         }
                     }
                     pressFx(less, 0.97f)
-                    root.addView(less, lp(MATCH, WRAP).apply { setMargins(indent, dp(4), 0, 0) })
+                    root.addView(less, lp(MATCH, WRAP).apply { setMargins(indent - dp(1), dp(4), -dp(1), 0) })
                 }
             }
         }
@@ -2630,9 +2642,9 @@ class MainActivity : Activity() {
                     foldAnim = fk
                     render()
                 },
-                lp(MATCH, WRAP).apply { setMargins(0, dp(4), 0, 0) }
+                lp(MATCH, WRAP).apply { setMargins(-dp(6), dp(6), -dp(6), 0) }
             )
-            if (open) for (k in keys) month(k, dp(14))
+            if (open) for (k in keys) month(k, dp(10))
         }
         newTxId = null
         foldAnim = null
