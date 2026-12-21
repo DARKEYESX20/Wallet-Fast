@@ -1085,7 +1085,7 @@ class MainActivity : Activity() {
 
     private fun num(n: Double): String {
         val a = Math.abs(n)
-        return if (a % 1.0 == 0.0) String.format(Locale.US, "%,d", a.toLong()) else String.format(Locale.US, "%,.2f", a)
+        return if (a % 1.0 == 0.0) String.format(loc(), "%,d", a.toLong()) else String.format(loc(), "%,.2f", a)
     }
 
     // Turkish: 500₺ (symbol after) / English: ₺500 (symbol before)
@@ -1098,8 +1098,9 @@ class MainActivity : Activity() {
     // savings accounts: up to 8 decimals, the unit comes after the number ("2 adet", "0.005 BTC")
     private fun numX(n: Double): String {
         val a = Math.abs(n)
-        if (a % 1.0 == 0.0) return String.format(Locale.US, "%,d", a.toLong())
-        return String.format(Locale.US, "%,.8f", a).trimEnd('0').trimEnd('.')
+        if (a % 1.0 == 0.0) return String.format(loc(), "%,d", a.toLong())
+        val dec = if (lang == "tr") ',' else '.'
+        return String.format(loc(), "%,.8f", a).trimEnd('0').trimEnd(dec)
     }
 
     private fun moneyS(sav: Boolean, unit: String, sign: String, body: String) =
@@ -1117,13 +1118,16 @@ class MainActivity : Activity() {
     }
     private fun raw(n: Double) = if (n % 1.0 == 0.0) n.toLong().toString() else String.format(Locale.US, "%.8f", n).trimEnd('0').trimEnd('.')
 
-    // "1234.5" -> "1,234.5" (keeps what the user typed)
+    // Turkish: "1234.5" -> "1.234,5" / English: "1,234.5" (keeps what the user typed)
     private fun grp(s: String): String {
         if (s.isEmpty()) return "0"
         val dot = s.indexOf('.')
         val ip = if (dot >= 0) s.substring(0, dot) else s
-        val fp = if (dot >= 0) s.substring(dot) else ""
-        val head = String.format(Locale.US, "%,d", ip.ifEmpty { "0" }.toLong())
+        val fp = if (dot >= 0) {
+            val f = s.substring(dot)
+            if (lang == "tr") "," + f.substring(1) else f
+        } else ""
+        val head = String.format(loc(), "%,d", ip.ifEmpty { "0" }.toLong())
         return head + fp
     }
 
@@ -3594,7 +3598,7 @@ class MainActivity : Activity() {
         for (rw in keyRows) {
             val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             for (k in rw) {
-                val key = tv(k, 22f, TEXT, true).apply {
+                val key = tv(if (k == "." && lang == "tr") "," else k, 22f, TEXT, true, user = true).apply {
                     gravity = Gravity.CENTER
                     background = tap(KEY)
                 }
@@ -4318,7 +4322,7 @@ class MainActivity : Activity() {
         for (rw in keyRows) {
             val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             for (k in rw) {
-                val key = tv(k, 22f, TEXT, true).apply {
+                val key = tv(if (k == "." && lang == "tr") "," else k, 22f, TEXT, true, user = true).apply {
                     gravity = Gravity.CENTER
                     background = tap(KEY)
                     setOnClickListener { press(buf, k); refresh() }
@@ -4998,7 +5002,7 @@ class MainActivity : Activity() {
         for (rw in rows) {
             val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             for (k in rw) {
-                val key = tv(k, 22f, TEXT, true).apply {
+                val key = tv(if (k == "." && lang == "tr") "," else k, 22f, TEXT, true, user = true).apply {
                     gravity = Gravity.CENTER
                     background = tap(KEY)
                     setOnClickListener { press(buf, k, if (accOpts != null && accOpts.sav) 8 else 2); refresh() }
