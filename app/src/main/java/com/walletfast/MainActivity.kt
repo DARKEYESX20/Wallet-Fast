@@ -1162,6 +1162,22 @@ class MainActivity : Activity() {
         typeface = if (bold) fontBold else fontReg
     }
 
+    // shrinks a single-line TextView only if its text exceeds maxW (0px change when it already fits; API 26 safe)
+    private fun fitText(t: TextView, maxSp: Float, minSp: Float, maxW: Int) {
+        t.maxLines = 1
+        t.ellipsize = android.text.TextUtils.TruncateAt.END
+        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, maxSp)
+        if (maxW <= 0) return
+        val w = t.paint.measureText(t.text.toString())
+        if (w > maxW) {
+            val scaled = (maxSp * (maxW * 0.98f) / w).coerceIn(minSp, maxSp)
+            t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, scaled)
+        }
+    }
+
+    private fun screenW(): Int =
+        if ((frame?.width ?: 0) > 0) frame!!.width else resources.displayMetrics.widthPixels
+
     private fun box(fill: Int, stroke: Int = 0) = GradientDrawable().apply {
         setColor(fill)
         cornerRadius = dp(18).toFloat()
@@ -1702,7 +1718,9 @@ class MainActivity : Activity() {
             setPadding(0, dp(8), 0, dp(8))
         }
         col.addView(tv("Total Balance", 15f, SUB))
-        col.addView(tv(fmt(total), 46f, if (total < 0) DANGER else TEXT, true).apply { letterSpacing = -0.03f })
+        val balTv = tv(fmt(total), 46f, if (total < 0) DANGER else TEXT, true).apply { letterSpacing = -0.03f }
+        fitText(balTv, 46f, 22f, screenW() - dp(36) - (if (edit) dp(68) else dp(44)) - dp(8))
+        col.addView(balTv)
         topRow(root, col, false)
         if (edit) root.addView(tv(hint, 12f, SUB).apply { setPadding(dp(2), dp(6), 0, 0) })
     }
@@ -1961,10 +1979,13 @@ class MainActivity : Activity() {
                 t.amt < 0 -> DANGER
                 else -> ACCENT
             }
-            c.addView(tv(if (t.ask == 1) money("-", "?") else if (t.ask == 2) money("+", "?") else sgn(t.amt), 18f, amtCol, true).apply {
+            val cardInnerW = (screenW() - dp(36) - dp(16)) / 2 - dp(16)
+            val amtTv = tv(if (t.ask == 1) money("-", "?") else if (t.ask == 2) money("+", "?") else sgn(t.amt), 18f, amtCol, true).apply {
                 gravity = Gravity.CENTER
                 setPadding(0, dp(4), 0, 0)
-            })
+            }
+            fitText(amtTv, 18f, 12f, cardInnerW)
+            c.addView(amtTv)
             val bound = if (t.acc >= 0) accOf(t.acc) else null
             if (bound != null) c.addView(tv(bound.name, 12f, if (light) 0xAA121613.toInt() else if (styled) WHITE_SUB else SUB, false, true).apply {
                 gravity = Gravity.CENTER
@@ -2193,6 +2214,8 @@ class MainActivity : Activity() {
             }
             b.addView(rowActionIcon(kind, WHITE), lp(dp(17), dp(17)))
             b.addView(tv(label, 10f, WHITE, true).apply {
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 10f)
+                maxLines = 1
                 gravity = Gravity.CENTER
                 setPadding(0, dp(2), 0, 0)
             }, lp(WRAP, WRAP))
@@ -2842,7 +2865,9 @@ class MainActivity : Activity() {
             setPadding(0, dp(8), 0, dp(8))
         }
         col.addView(tv("Wallet Fast", 15f, SUB))
-        col.addView(tv("Settings", 46f, TEXT, true).apply { letterSpacing = -0.03f })
+        val setTv = tv("Settings", 46f, TEXT, true).apply { letterSpacing = -0.03f }
+        fitText(setTv, 46f, 26f, screenW() - dp(36) - dp(44) - dp(8))
+        col.addView(setTv)
         topRow(root, col, true)
 
         // edit mode (reorder / rename / delete) is entered from here
@@ -3468,9 +3493,13 @@ class MainActivity : Activity() {
         return c
     }
 
-    // small gray label in front of a chip row (fixed 60dp column, so all rows line up)
+    // small gray label in front of a chip row (at least 60dp, adapts to larger system fonts)
     private fun rowLabel(text: String, top: Int): TextView =
-        tv(text, 12f, SUB).apply { setPadding(dp(2), dp(top), dp(4), 0) }
+        tv(text, 12f, SUB).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(2), dp(top), dp(4), 0)
+        }
 
     // packs chips into rows that are at most maxW wide (in order). Measures every chip, so measuredWidth is valid afterward.
     private fun packRows(chips: List<View>, maxW: Int): List<List<View>> {
@@ -3613,7 +3642,7 @@ class MainActivity : Activity() {
     }
 
     // onOpen(true) = a panel opened, onOpen(false) = it was closed by the user
-    private fun dateField(start: Long, accent: () -> Int, fixed: Boolean = false, onOpen: (Boolean) -> Unit): DateField {
+    private fun dateField(start: Long, accent: () -> Int, fixed: Boolean = false, lblW: Int = dp(60), onOpen: (Boolean) -> Unit): DateField {
         val today = dayStart(System.currentTimeMillis())
         val yesterday = shiftDay(today, -1)
         val st = Calendar.getInstance().apply { timeInMillis = start }
@@ -3629,7 +3658,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        row.addView(rowLabel("Date", 0), lp(dp(60), WRAP))
+        row.addView(rowLabel("Date", 0), lp(lblW, WRAP))
         val cDate = chipView("", true)
         val cTime = chipView("", true)
         row.addView(cDate, lp(WRAP, WRAP).apply { setMargins(0, 0, dp(6), 0) })
@@ -3862,7 +3891,18 @@ class MainActivity : Activity() {
             return unitKey(a) != unitKey(b)
         }
 
-        val avail = (if (f.width > 0) f.width else resources.displayMetrics.widthPixels) - dp(36) - dp(60) - dp(8)
+        // label column width: 60dp on normal font scale, grows slightly if large system font needs it
+        val lblW = run {
+            val spec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            var w = dp(60)
+            for (k in arrayOf("Date", "Category", "Account", "From", "To")) {
+                val t = rowLabel(k, 0)
+                t.measure(spec, spec)
+                if (t.measuredWidth + dp(4) > w) w = t.measuredWidth + dp(4)
+            }
+            w.coerceAtMost(dp(96))
+        }
+        val avail = screenW() - dp(36) - lblW - dp(8)
 
         fun kc(k: Int): Int = when (k) {
             0 -> ACCENT
@@ -3987,17 +4027,17 @@ class MainActivity : Activity() {
         catHost.addView(catFlow, lp(MATCH, WRAP))
         catHost.addView(catEdit, lp(MATCH, WRAP).apply { setMargins(0, dp(8), 0, 0) })
         val rowCat = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        rowCat.addView(rowLabel("Category", 7), lp(dp(60), WRAP))
+        rowCat.addView(rowLabel("Category", 7), lp(lblW, WRAP))
         rowCat.addView(catHost, lp(0, WRAP, 1f))
         sh.addView(rowCat, lp(MATCH, WRAP).apply { setMargins(0, dp(10), 0, 0) })
 
-        // account: Income / Expense = all chips visible (max 2 rows), Transfer = From / To rows (scroll sideways)
+        // account: Income / Expense = all chips visible (max 2 rows), Transfer = From / To rows
         val chipsAcc = ArrayList<TextView>()
         for (a in qa) chipsAcc.add(chipView(a.name, true))
         val accView = accRowsView(chipsAcc, avail)
         val hsAcc = accView as? HorizontalScrollView
         val rowAcc = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        rowAcc.addView(rowLabel("Account", 7), lp(dp(60), WRAP))
+        rowAcc.addView(rowLabel("Account", 7), lp(lblW, WRAP))
         rowAcc.addView(accView, lp(0, WRAP, 1f))
         sh.addView(rowAcc, lp(MATCH, WRAP).apply { setMargins(0, dp(10), 0, 0) })
 
@@ -4008,7 +4048,7 @@ class MainActivity : Activity() {
             for (a in qt) chips.add(chipView(a.name, true))
             val view = accRowsView(chips, avail)
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            row.addView(rowLabel(label, 7), lp(dp(60), WRAP))
+            row.addView(rowLabel(label, 7), lp(lblW, WRAP))
             row.addView(view, lp(0, WRAP, 1f))
             return Pair(row, view as? HorizontalScrollView)
         }
@@ -4106,7 +4146,7 @@ class MainActivity : Activity() {
         }
 
         // date + time: while a panel (calendar / time wheels) is open the number pad steps aside
-        val dateF = dateField(ed?.t ?: System.currentTimeMillis(), { kc(kind) }, ed != null) { opened ->
+        val dateF = dateField(ed?.t ?: System.currentTimeMillis(), { kc(kind) }, ed != null, lblW) { opened ->
             if (opened) { hideKb(); sh.requestFocus(); showPad(false) } else toAmount()
         }
         dateHost.addView(dateF.view)
@@ -4510,7 +4550,11 @@ class MainActivity : Activity() {
             okBtn.postDelayed(tick, 1000)
         }
 
-        scrim.addView(sh, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
+        val sv = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(sh)
+        }
+        scrim.addView(sv, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
         f.addView(scrim, FrameLayout.LayoutParams(MATCH, MATCH))
         sheet = scrim
     }
@@ -5282,13 +5326,29 @@ class MainActivity : Activity() {
                 return holder
             }
 
+            val lookLbl = tv("Look", 12f, SUB).apply {
+                maxLines = 1
+                setPadding(dp(2), 0, dp(10), 0)
+            }
+            imgBtn.maxLines = 1
+            // Measure label + longest button state ("Image ✓") so color dots shrink slightly only on narrow/large-font screens
+            val spec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            lookLbl.measure(spec, spec)
+            imgBtn.text = s("Image ✓")
+            imgBtn.measure(spec, spec)
+            val rowW = screenW() - dp(36)
+            val slotW = (rowW - lookLbl.measuredWidth - imgBtn.measuredWidth - dp(6)) / 8
+            val dotSz = Math.min(dp(24), Math.max(dp(16), slotW - dp(3)))
+            val moreDotSz = Math.min(dp(30), Math.max(dp(20), rowW / 8 - dp(4)))
+
             // (>) button
             val arrow = chev(SUB, if (startOpen) 0f else -90f).apply {
-                setPadding(dp(4), dp(4), dp(4), dp(4))
+                val ap = if (dotSz < dp(22)) dp(3) else dp(4)
+                setPadding(ap, ap, ap, ap)
                 background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(KEY) }
             }
             val arrowHolder = FrameLayout(this).apply {
-                addView(arrow, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
+                addView(arrow, FrameLayout.LayoutParams(dotSz, dotSz, Gravity.CENTER))
             }
             pressFx(arrowHolder, 0.88f)
 
@@ -5296,17 +5356,17 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            lookRow.addView(tv("Look", 12f, SUB).apply { setPadding(dp(2), 0, dp(10), 0) }, lp(WRAP, WRAP))
+            lookRow.addView(lookLbl, lp(WRAP, WRAP))
             lookRow.addView(imgBtn, lp(WRAP, dp(30)).apply { setMargins(0, 0, dp(6), 0) })
-            lookRow.addView(dotCell(0, null, dp(24)), lp(0, dp(36), 1f))
-            for (c in POPULAR) lookRow.addView(dotCell(c, null, dp(24)), lp(0, dp(36), 1f))
+            lookRow.addView(dotCell(0, null, dotSz), lp(0, dp(36), 1f))
+            for (c in POPULAR) lookRow.addView(dotCell(c, null, dotSz), lp(0, dp(36), 1f))
             lookRow.addView(arrowHolder, lp(0, dp(36), 1f))
             sh.addView(lookRow, lp(MATCH, WRAP).apply { setMargins(0, dp(12), 0, 0) })
 
             val morePanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             for (r in 0 until MORE.size / 8) {
                 val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                for (i in 0 until 8) line.addView(dotCell(MORE[r * 8 + i], moreDots, dp(30)), lp(0, dp(40), 1f))
+                for (i in 0 until 8) line.addView(dotCell(MORE[r * 8 + i], moreDots, moreDotSz), lp(0, dp(40), 1f))
                 morePanel.addView(line)
             }
             val moreHost = FrameLayout(this).apply { clipChildren = true }
