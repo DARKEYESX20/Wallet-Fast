@@ -90,8 +90,8 @@ class MainActivity : Activity() {
     // a category the user made himself (built-in ones are in EXP_CATS / INC_CATS). kind: 0 = income, 1 = expense
     private class Cat(val id: String, var name: String, val kind: Int)
     private class Style(var color: Int, var img: String?)
-    // the Options of an account while its editor is open (auto = "hide" was switched on by the savings switch, not by the user)
-    private class AccOpts(var hide: Boolean, var sav: Boolean, var unit: String, var auto: Boolean = false)
+    // the Options of an account while its editor is open
+    private class AccOpts(var hide: Boolean, val sav: Boolean, var unit: String)
     private class Sw(val view: View, val set: (Boolean) -> Unit)
     private class Look(val bmp: Bitmap?, val styled: Boolean, val light: Boolean, val tc: Int, val sub: Int)
 
@@ -399,7 +399,11 @@ class MainActivity : Activity() {
         "Options" to "Seçenekler",
         "Savings account" to "Birikim hesabı",
         "Savings Accounts" to "Birikim Hesapları",
-        "Kept out of Total Balance. Just an amount and a unit: gold, dollars, crypto..." to "Toplam Bakiye'ye dahil edilmez. Sadece miktar ve birim: altın, dolar, kripto...",
+        "+ New Savings Account" to "+ Yeni Birikim Hesabı",
+        "New Savings Account" to "Yeni Birikim Hesabı",
+        "Edit Savings Account" to "Birikim Hesabını Düzenle",
+        "Savings" to "Birikim",
+        "Unit" to "Birim",
         "Unit (e.g. gram, USD, BTC)" to "Birim (örn. gram, USD, BTC)",
         "Hide from Income & Expense" to "Gelir ve Gider'de gizle",
         "Still available in Transfer" to "Transfer'de yine de görünür",
@@ -561,10 +565,10 @@ class MainActivity : Activity() {
 
     private fun activeAcc(): Acc = accOf(active) ?: accs.firstOrNull { it.plain } ?: accs[0]
 
-    // first free "Account N" name
-    private fun newAccName(): String {
+    // first free "Account N" / "Savings N" name
+    private fun newAccName(sav: Boolean = false): String {
         val used = accs.map { it.name }.toSet()
-        val p = s("Account")
+        val p = s(if (sav) "Savings" else "Account")
         var n = 1
         while ("$p $n" in used) n++
         return "$p $n"
@@ -2269,17 +2273,26 @@ class MainActivity : Activity() {
             minimumHeight = dp(68)
             setPadding(dp(16), dp(12), dp(16), dp(12))
             background = tap(BG, GHOST)
-            setOnClickListener { openNewAccount() }
+            setOnClickListener { openNewAccount(false) }
         }
         pressFx(add, 0.98f)
         add.addView(tv("+ New Account", 16f, SUB, true).apply { gravity = Gravity.CENTER })
         root.addView(add, lp(MATCH, WRAP).apply { setMargins(0, dp(4), 0, dp(4)) })
 
-        // savings accounts get their own section (only when there is one)
-        if (accs.any { it.sav }) {
-            root.addView(section("Savings Accounts"))
-            addRows(accs.filter { it.sav }, true)
+        root.addView(section("Savings Accounts"))
+        addRows(accs.filter { it.sav }, true)
+
+        val addSav = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            minimumHeight = dp(68)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = tap(BG, GHOST)
+            setOnClickListener { openNewAccount(true) }
         }
+        pressFx(addSav, 0.98f)
+        addSav.addView(tv("+ New Savings Account", 16f, SUB, true).apply { gravity = Gravity.CENTER })
+        root.addView(addSav, lp(MATCH, WRAP).apply { setMargins(0, dp(4), 0, dp(4)) })
         return root
     }
 
@@ -4066,10 +4079,10 @@ class MainActivity : Activity() {
         val st = Style(a.color, a.img)
         val origImg = a.img
         val ao = AccOpts(a.tplOnly, a.sav, a.unit)
-        // the last normal account can't be hidden or turned into a savings account
+        // the last normal account can't be hidden
         val canOpt = !a.plain || accs.any { it !== a && it.plain }
         openEditor(
-            title = "Edit Account",
+            title = if (a.sav) "Edit Savings Account" else "Edit Account",
             nameHint = "Account name",
             name = a.name,
             amountLabel = "Current balance",
@@ -4086,13 +4099,10 @@ class MainActivity : Activity() {
         ) { nm, v, _ ->
             if (nm.isNotEmpty()) a.name = nm
             if (canOpt) {
-                a.sav = ao.sav
                 a.tplOnly = ao.hide
-                a.unit = if (ao.sav) ao.unit.trim() else ""
+                if (a.sav) a.unit = ao.unit.trim()
             }
             a.open = rnd(a, v - (cur - a.open))
-            // templates can't charge a savings account
-            if (a.sav) tpls.forEach { if (it.acc == a.id) it.acc = -1 }
             if (!a.plain && active == a.id) active = (accs.firstOrNull { it.plain } ?: accs[0]).id
             // old photo is no longer used -> free the file
             if (origImg != null && origImg != st.img) deleteImg(origImg)
@@ -4103,11 +4113,12 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun openNewAccount() {
+    private fun openNewAccount(sav: Boolean) {
         val st = Style(0, null)
-        val ao = AccOpts(false, false, "")
+        // savings accounts start hidden from Income & Expense (the user can still turn that off in Options)
+        val ao = AccOpts(sav, sav, "")
         openEditor(
-            title = "New Account",
+            title = if (sav) "New Savings Account" else "New Account",
             nameHint = "Account name",
             name = "",
             amountLabel = "Starting balance",
@@ -4125,8 +4136,8 @@ class MainActivity : Activity() {
             val id = nid++
             accs.add(
                 Acc(
-                    id, if (nm.isEmpty()) newAccName() else nm, if (ao.sav) r8(v) else r2(v),
-                    st.color, st.img, ao.hide, ao.sav, if (ao.sav) ao.unit.trim() else ""
+                    id, if (nm.isEmpty()) newAccName(sav) else nm, if (sav) r8(v) else r2(v),
+                    st.color, st.img, ao.hide, sav, if (sav) ao.unit.trim() else ""
                 )
             )
             saveCfg()
@@ -4491,7 +4502,7 @@ class MainActivity : Activity() {
         scrim.animate().alpha(1f).setDuration(DUR).setInterpolator(ease).start()
         sh.animate().translationY(0f).setDuration(DUR + 60L).setInterpolator(ease).start()
     }
-    // small sheet above the account editor: Savings account (+ unit) and Hide from Income & Expense
+    // small sheet above the account editor: Hide from Income & Expense
     private fun openAccOptionsOver(o: AccOpts, onChange: () -> Unit) {
         val f = frame ?: return
         if (over != null) return
@@ -4516,79 +4527,18 @@ class MainActivity : Activity() {
         )
         sh.addView(tv("Options", 18f, TEXT, true).apply { setPadding(dp(2), 0, 0, dp(10)) })
 
-        fun row(title: String, sub: String, sw: View): LinearLayout {
-            val r = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(12), dp(12), dp(12))
-                background = box(BG, BORDER)
-            }
-            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            col.addView(tv(title, 14f, TEXT, true))
-            col.addView(tv(sub, 12f, SUB).apply { setPadding(0, dp(2), dp(8), 0) })
-            r.addView(col, lp(0, WRAP, 1f))
-            r.addView(sw, lp(dp(50), dp(28)))
-            return r
-        }
-
-        // unit of a savings account (free text: no currency list to keep up to date)
-        val unitEt = EditText(this).apply {
-            hint = s("Unit (e.g. gram, USD, BTC)")
-            setText(o.unit)
-            inputType = InputType.TYPE_CLASS_TEXT
-            imeOptions = EditorInfo.IME_ACTION_DONE
-            filters = arrayOf<InputFilter>(InputFilter.LengthFilter(10))
-            textSize = 15f
-            typeface = fontReg
-            setTextColor(TEXT)
-            setHintTextColor(SUB)
-            setPadding(dp(14), dp(11), dp(14), dp(11))
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(12), dp(12), dp(12))
             background = box(BG, BORDER)
-            visibility = if (o.sav) View.VISIBLE else View.GONE
-            addTextChangedListener(object : android.text.TextWatcher {
-                override fun beforeTextChanged(c: CharSequence?, st: Int, n: Int, a: Int) {}
-                override fun onTextChanged(c: CharSequence?, st: Int, b: Int, n: Int) {}
-                override fun afterTextChanged(e: android.text.Editable?) {
-                    o.unit = e?.toString()?.trim() ?: ""
-                    onChange()
-                }
-            })
-            setOnEditorActionListener { _, _, _ -> hideKb(); true }
         }
-
-        var hideSw: Sw? = null
-        val savSw = switchCtl(o.sav) { on ->
-            o.sav = on
-            unitEt.visibility = if (on) View.VISIBLE else View.GONE
-            if (on && !o.hide) {
-                // a savings account starts hidden from Income / Expense; the user can still turn that off
-                o.hide = true
-                o.auto = true
-                hideSw?.set?.invoke(true)
-            } else if (!on && o.auto) {
-                // the user did not touch "hide" in between: undo what the savings switch did
-                o.hide = false
-                o.auto = false
-                hideSw?.set?.invoke(false)
-            }
-            onChange()
-        }
-        val hs = switchCtl(o.hide) { on ->
-            o.hide = on
-            o.auto = false
-            onChange()
-        }
-        hideSw = hs
-
-        sh.addView(
-            row("Savings account", "Kept out of Total Balance. Just an amount and a unit: gold, dollars, crypto...", savSw.view),
-            lp(MATCH, WRAP)
-        )
-        sh.addView(unitEt, lp(MATCH, WRAP).apply { setMargins(0, dp(8), 0, 0) })
-        sh.addView(
-            row("Hide from Income & Expense", "Still available in Transfer", hs.view),
-            lp(MATCH, WRAP).apply { setMargins(0, dp(8), 0, 0) }
-        )
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(tv("Hide from Income & Expense", 14f, TEXT, true))
+        col.addView(tv("Still available in Transfer", 12f, SUB).apply { setPadding(0, dp(2), dp(8), 0) })
+        row.addView(col, lp(0, WRAP, 1f))
+        row.addView(toggle(o.hide) { o.hide = it; onChange() }, lp(dp(50), dp(28)))
+        sh.addView(row, lp(MATCH, WRAP))
 
         val done = tv("Done", 16f, BG, true).apply {
             gravity = Gravity.CENTER
@@ -4706,6 +4656,24 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }
         sh.addView(nameEt, lp(MATCH, WRAP))
+
+        // unit (savings accounts only)
+        val unitEt: EditText? = if (accOpts != null && accOpts.sav) {
+            sh.addView(tv("Unit", 12f, SUB).apply { setPadding(dp(2), dp(12), 0, dp(4)) })
+            EditText(this).apply {
+                hint = s("Unit (e.g. gram, USD, BTC)")
+                setText(accOpts.unit)
+                setSelection(text.length)
+                inputType = InputType.TYPE_CLASS_TEXT
+                imeOptions = EditorInfo.IME_ACTION_NEXT
+                filters = arrayOf<InputFilter>(InputFilter.LengthFilter(10))
+                textSize = 17f
+                typeface = fontReg
+                setTextColor(TEXT)
+                setHintTextColor(SUB)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+            }.also { sh.addView(it, lp(MATCH, WRAP)) }
+        } else null
 
         // amount
         val amtLabelTv = tv(amountLabel, 12f, SUB).apply { setPadding(dp(2), dp(12), 0, dp(4)) }
@@ -4951,18 +4919,14 @@ class MainActivity : Activity() {
             head.addView(optBtn, 1)    // title is child 0, so this lands right before Delete
         }
 
-        // accounts only: "Options" button in the header (Savings account, Hide from Income & Expense)
-        var onOpt: () -> Unit = {}
+        // accounts only: "Options" button in the header (Hide from Income & Expense)
         if (accOpts != null) {
             val optBtn = tv("Options", 14f, SUB, true).apply {
                 setPadding(dp(12), dp(8), dp(4), dp(8))
             }
-            fun paintOpt() { optBtn.setTextColor(if (accOpts.sav || accOpts.hide) ACCENT else SUB) }
+            fun paintOpt() { optBtn.setTextColor(if (accOpts.hide) ACCENT else SUB) }
             optBtn.setOnClickListener {
-                openAccOptionsOver(accOpts) {
-                    paintOpt()
-                    onOpt()
-                }
+                openAccOptionsOver(accOpts) { paintOpt() }
             }
             paintOpt()
             head.addView(optBtn, 1)    // title is child 0, so this lands right before Delete
@@ -5046,6 +5010,7 @@ class MainActivity : Activity() {
                 }
                 saved = true
                 askRef?.let { it[1] = neg }
+                unitEt?.let { accOpts?.unit = it.text.toString().trim() }
                 closeSheet()
                 onSave(nm, if (neg) -v else v, pick)
             }
@@ -5054,11 +5019,17 @@ class MainActivity : Activity() {
         btns.addView(saveBtn, lp(0, dp(52), 1.5f))
         sh.addView(btns)
 
-        // focus handling: name -> Android keyboard, amount -> in-app numpad
+        // focus handling: name / unit -> Android keyboard, amount -> in-app numpad
+        fun frames() {
+            val padVis = pad.visibility == View.VISIBLE
+            amtBox.background = box(BG, if (padVis) ACCENT else BORDER)
+            nameEt.background = box(BG, if (!padVis && nameEt.hasFocus()) ACCENT else BORDER)
+            unitEt?.background = box(BG, if (!padVis && unitEt?.hasFocus() == true) ACCENT else BORDER)
+        }
+
         fun showPad(on: Boolean) {
             pad.visibility = if (on) View.VISIBLE else View.GONE
-            amtBox.background = box(BG, if (on) ACCENT else BORDER)
-            nameEt.background = box(BG, if (on) BORDER else ACCENT)
+            frames()
         }
 
         fun toAmount() {
@@ -5216,8 +5187,23 @@ class MainActivity : Activity() {
         }
         if (catRef != null) fillCats()
 
-        nameEt.setOnFocusChangeListener { _, has -> if (has) showPad(false) }
-        nameEt.setOnEditorActionListener { _, _, _ -> toAmount(); true }
+        nameEt.setOnFocusChangeListener { _, has -> if (has) showPad(false) else frames() }
+        nameEt.setOnEditorActionListener { _, _, _ ->
+            if (unitEt != null) unitEt.requestFocus() else toAmount()
+            true
+        }
+        unitEt?.apply {
+            setOnFocusChangeListener { _, has -> if (has) showPad(false) else frames() }
+            setOnEditorActionListener { _, _, _ -> toAmount(); true }
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(c: CharSequence?, st: Int, n: Int, a: Int) {}
+                override fun onTextChanged(c: CharSequence?, st: Int, b: Int, n: Int) {}
+                override fun afterTextChanged(e: android.text.Editable?) {
+                    accOpts?.unit = e?.toString()?.trim() ?: ""
+                    refresh()
+                }
+            })
+        }
         amtBox.setOnClickListener { toAmount() }
         segNeg.setOnClickListener { neg = true; refresh(); onKind(); toAmount() }
         segPos.setOnClickListener { neg = false; refresh(); onKind(); toAmount() }
@@ -5231,14 +5217,6 @@ class MainActivity : Activity() {
         sheet = scrim
 
         refresh()
-        onOpt = {
-            // switched back to a normal account: the amount keeps only 2 decimals
-            if (accOpts != null && !accOpts.sav) {
-                val d = buf.indexOf(".")
-                if (d >= 0 && buf.length - d - 1 > 2) buf.setLength(d + 3)
-            }
-            refresh()
-        }
         if (startOnName) toName() else toAmount()
     }
 }
