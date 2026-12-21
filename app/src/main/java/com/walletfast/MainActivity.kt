@@ -70,10 +70,11 @@ class MainActivity : Activity() {
         var img: String? = null,   // file name inside filesDir/tpl
         var tplOnly: Boolean = false,  // true = hidden from the Income / Expense lists (still in Transfer)
         var sav: Boolean = false,      // true = savings account: plain amount in its own unit, not part of Total Balance
-        var unit: String = ""          // savings only: "gram", "USD", "BTC"...
+        var unit: String = "",         // savings only: "gram", "USD", "BTC"...
+        var pas: Boolean = false       // true = passive account (₺, excluded from Total Balance, e.g. arcade / meal card)
     ) {
         // normal money account: can be the active account
-        val plain: Boolean get() = !sav && !tplOnly
+        val plain: Boolean get() = !sav && !pas && !tplOnly
     }
 
     private class Tpl(
@@ -93,8 +94,8 @@ class MainActivity : Activity() {
     // a category the user made himself (built-in ones are in EXP_CATS / INC_CATS). kind: 0 = income, 1 = expense
     private class Cat(val id: String, var name: String, val kind: Int)
     private class Style(var color: Int, var img: String?)
-    // the Options of an account while its editor is open
-    private class AccOpts(var hide: Boolean, val sav: Boolean, var unit: String)
+    // the Options of an account while its editor is open (auto = "hide" was auto-enabled by passive switch)
+    private class AccOpts(var hide: Boolean, val sav: Boolean, var unit: String, var pas: Boolean = false, var auto: Boolean = false)
     private class Sw(val view: View, val set: (Boolean) -> Unit)
     private class Look(val bmp: Bitmap?, val styled: Boolean, val light: Boolean, val tc: Int, val sub: Int)
 
@@ -310,6 +311,7 @@ class MainActivity : Activity() {
         "New Template" to "Yeni Şablon",
         "Account name" to "Hesap adı",
         "Account name (e.g. Gold, Dollar, Bitcoin)" to "Hesap adı (örn. Altın, Dolar, Bitcoin)",
+        "Account name (e.g. Arcade, Meal card)" to "Hesap adı (örn. Lunapark, Yemekhane kartı)",
         "Current balance" to "Mevcut bakiye",
         "Starting balance" to "Başlangıç bakiyesi",
         "Enter a name" to "Bir ad gir",
@@ -408,6 +410,14 @@ class MainActivity : Activity() {
         "New Savings Account" to "Yeni Birikim Hesabı",
         "Edit Savings Account" to "Birikim Hesabını Düzenle",
         "Savings" to "Birikim",
+        "Active Accounts" to "Aktif Hesaplar",
+        "Passive Accounts" to "Pasif Hesaplar",
+        "+ New Passive Account" to "+ Yeni Pasif Hesap",
+        "New Passive Account" to "Yeni Pasif Hesap",
+        "Edit Passive Account" to "Pasif Hesabı Düzenle",
+        "Passive" to "Pasif",
+        "Passive account" to "Pasif hesap",
+        "Excluded from Total Balance (e.g. arcade or meal card)" to "Toplam Bakiye'ye dahil edilmez (örn. lunapark veya yemekhane kartı)",
         "Unit" to "Birim",
         "Unit (e.g. gram, USD, BTC)" to "Birim (örn. gram, USD, BTC)",
         "Hide from Income & Expense" to "Gelir ve Gider'de gizle",
@@ -580,10 +590,10 @@ class MainActivity : Activity() {
 
     private fun activeAcc(): Acc = accOf(active) ?: accs.firstOrNull { it.plain } ?: accs[0]
 
-    // first free "Account N" / "Savings N" name
-    private fun newAccName(sav: Boolean = false): String {
+    // first free "Account N" / "Passive N" / "Savings N" name (kind: 0 = active, 1 = passive, 2 = savings)
+    private fun newAccName(kind: Int = 0): String {
         val used = accs.map { it.name }.toSet()
-        val p = s(if (sav) "Savings" else "Account")
+        val p = s(when (kind) { 2 -> "Savings"; 1 -> "Passive"; else -> "Account" })
         var n = 1
         while ("$p $n" in used) n++
         return "$p $n"
@@ -617,7 +627,8 @@ class MainActivity : Activity() {
                     x.optString("img", "").ifEmpty { null },
                     x.optBoolean("tpo", false),
                     x.optBoolean("sav", false),
-                    x.optString("unit", "")
+                    x.optString("unit", ""),
+                    x.optBoolean("pas", false)
                 )
             )
         }
@@ -630,8 +641,9 @@ class MainActivity : Activity() {
         }
         // at least one normal account must exist (quick add and the active account need it)
         if (list.none { it.plain }) {
-            val first = list.firstOrNull { !it.sav } ?: list[0]
+            val first = list.firstOrNull { !it.sav && !it.pas } ?: list.firstOrNull { !it.sav } ?: list[0]
             first.sav = false
+            first.pas = false
             first.tplOnly = false
         }
         val savIds = HashSet<Int>()
@@ -700,7 +712,8 @@ class MainActivity : Activity() {
         accs.forEach {
             a.put(
                 JSONObject().put("id", it.id).put("n", it.name).put("o", it.open)
-                    .put("col", it.color).put("img", it.img ?: "").put("tpo", it.tplOnly).put("sav", it.sav).put("unit", it.unit)
+                    .put("col", it.color).put("img", it.img ?: "").put("tpo", it.tplOnly)
+                    .put("sav", it.sav).put("unit", it.unit).put("pas", it.pas)
             )
         }
         val t = JSONArray()
@@ -918,7 +931,7 @@ class MainActivity : Activity() {
 
     private fun totalOf(bals: Map<Int, Double>): Double {
         var s = 0.0
-        for (a in accs) if (!a.sav) s += bals[a.id] ?: 0.0
+        for (a in accs) if (!a.sav && !a.pas) s += bals[a.id] ?: 0.0
         return r2(s)
     }
 
@@ -2704,7 +2717,7 @@ class MainActivity : Activity() {
         val l = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         l.addView(tv(a.name, 16f, lk.tc, true, user = true))
         if (sel) l.addView(tv("Active", 12f, accent))
-        else if (a.tplOnly && !a.sav) l.addView(tv("Hidden", 12f, lk.sub))
+        else if (a.tplOnly && !a.sav && !a.pas) l.addView(tv("Hidden", 12f, lk.sub))
         r.addView(l, lp(0, WRAP, 1f))
         val bc = if (bal < 0) (if (lk.light) 0xFFC62828.toInt() else DANGER) else lk.tc
         r.addView(tv(fmtA(a, bal), balSize, bc, true))
@@ -2720,14 +2733,14 @@ class MainActivity : Activity() {
             "Tap an account to rename it, set its balance, change its look or delete it · hold and drag to reorder"
         )
 
-        // one list of account rows; dragging only moves a row inside its own list
-        fun addRows(list: List<Acc>, sav: Boolean) {
+        // one list of account rows; dragging only moves a row inside its own group (0 = active, 1 = passive, 2 = savings)
+        fun addRows(list: List<Acc>, group: Int) {
             val rows = ArrayList<View>()
             list.forEachIndexed { idx, a ->
                 val r = accRow(a, bals[a.id] ?: 0.0, a.id == active, CARD, dp(68), 12, 18f, edit)
                 r.setOnClickListener {
                     if (!a.plain) {
-                        snack("Can't be the active account")   // hidden and savings accounts can't be the active account
+                        snack("Can't be the active account")   // hidden, passive and savings accounts can't be the active account
                     } else {
                         active = a.id
                         saveCfg(true)
@@ -2747,7 +2760,7 @@ class MainActivity : Activity() {
                     }
                     h.setOnClickListener { openAccEditor(a) }
                     rows.add(h)
-                    dragSort(h, idx, rows, 0.6f) { f, to -> moveAcc(sav, f, to) }
+                    dragSort(h, idx, rows, 0.6f) { f, to -> moveAcc(group, f, to) }
                     jiggle(h, 0.6f)
                     h
                 } else {
@@ -2765,45 +2778,46 @@ class MainActivity : Activity() {
             }
         }
 
-        root.addView(section("Accounts"))
-        addRows(accs.filter { !it.sav }, false)
-
-        val add = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            minimumHeight = dp(68)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = tap(BG, GHOST)
-            setOnClickListener { openNewAccount(false) }
+        fun addBtn(label: String, slim: Boolean, onClick: () -> Unit) {
+            val b = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                if (!slim) minimumHeight = dp(52)
+                setPadding(dp(16), dp(if (slim) 11 else 12), dp(16), dp(if (slim) 11 else 12))
+                background = tap(BG, GHOST)
+                setOnClickListener { onClick() }
+            }
+            pressFx(b, 0.98f)
+            b.addView(tv(label, if (slim) 14f else 14.5f, SUB, true).apply { gravity = Gravity.CENTER })
+            root.addView(b, lp(MATCH, WRAP).apply { setMargins(0, dp(4), 0, dp(4)) })
         }
-        pressFx(add, 0.98f)
-        add.addView(tv("+ New Account", 16f, SUB, true).apply { gravity = Gravity.CENTER })
-        root.addView(add, lp(MATCH, WRAP).apply { setMargins(0, dp(4), 0, dp(4)) })
 
+        val actList = accs.filter { !it.sav && !it.pas }
+        root.addView(section("Active Accounts"))
+        addRows(actList, 0)
+        addBtn("+ New Account", actList.isNotEmpty()) { openNewAccount(0) }
+
+        val pasList = accs.filter { !it.sav && it.pas }
+        root.addView(section("Passive Accounts"))
+        addRows(pasList, 1)
+        addBtn("+ New Passive Account", pasList.isNotEmpty()) { openNewAccount(1) }
+
+        val savList = accs.filter { it.sav }
         root.addView(section("Savings Accounts"))
-        addRows(accs.filter { it.sav }, true)
-
-        val addSav = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            minimumHeight = dp(68)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = tap(BG, GHOST)
-            setOnClickListener { openNewAccount(true) }
-        }
-        pressFx(addSav, 0.98f)
-        addSav.addView(tv("+ New Savings Account", 16f, SUB, true).apply { gravity = Gravity.CENTER })
-        root.addView(addSav, lp(MATCH, WRAP).apply { setMargins(0, dp(4), 0, dp(4)) })
+        addRows(savList, 2)
+        addBtn("+ New Savings Account", savList.isNotEmpty()) { openNewAccount(2) }
         return root
     }
 
-    // moves an account inside its own list (normal or savings)
-    private fun moveAcc(sav: Boolean, from: Int, to: Int) {
-        val sub = accs.filter { it.sav == sav }.toMutableList()
+    private fun accGroup(a: Acc): Int = if (a.sav) 2 else if (a.pas) 1 else 0
+
+    // moves an account inside its own group (active, passive, or savings)
+    private fun moveAcc(group: Int, from: Int, to: Int) {
+        val sub = accs.filter { accGroup(it) == group }.toMutableList()
         if (from !in sub.indices || to !in sub.indices) return
         sub.add(to, sub.removeAt(from))
         var n = 0
-        for (i in accs.indices) if (accs[i].sav == sav) accs[i] = sub[n++]
+        for (i in accs.indices) if (accGroup(accs[i]) == group) accs[i] = sub[n++]
         saveCfg()
     }
 
@@ -4603,12 +4617,12 @@ class MainActivity : Activity() {
         val cur = balOf(a)
         val st = Style(a.color, a.img)
         val origImg = a.img
-        val ao = AccOpts(a.tplOnly, a.sav, a.unit)
-        // the last normal account can't be hidden
+        val ao = AccOpts(a.tplOnly, a.sav, a.unit, a.pas, a.pas && a.tplOnly)
+        // the last normal active account can't be hidden or made passive
         val canOpt = !a.plain || accs.any { it !== a && it.plain }
         openEditor(
-            title = if (a.sav) "Edit Savings Account" else "Edit Account",
-            nameHint = if (a.sav) "Account name (e.g. Gold, Dollar, Bitcoin)" else "Account name",
+            title = if (a.sav) "Edit Savings Account" else if (a.pas) "Edit Passive Account" else "Edit Account",
+            nameHint = if (a.sav) "Account name (e.g. Gold, Dollar, Bitcoin)" else if (a.pas) "Account name (e.g. Arcade, Meal card)" else "Account name",
             name = a.name,
             amountLabel = "Current balance",
             amount = cur,
@@ -4626,7 +4640,7 @@ class MainActivity : Activity() {
             if (nm.isNotEmpty()) a.name = nm
             if (canOpt) {
                 a.tplOnly = ao.hide
-                if (a.sav) a.unit = ao.unit.trim()
+                if (a.sav) a.unit = ao.unit.trim() else a.pas = ao.pas
             }
             a.open = rnd(a, v - (cur - a.open))
             if (!a.plain && active == a.id) active = (accs.firstOrNull { it.plain } ?: accs[0]).id
@@ -4639,13 +4653,20 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun openNewAccount(sav: Boolean) {
+    // kind: 0 = active account, 1 = passive account, 2 = savings account
+    private fun openNewAccount(kind: Int) {
+        val sav = kind == 2
+        val pas = kind == 1
         val st = Style(0, null)
-        // savings accounts start hidden from Income & Expense (the user can still turn that off in Options)
-        val ao = AccOpts(sav, sav, "")
+        // passive & savings accounts start hidden from Income & Expense (can still be turned off in Options)
+        val ao = AccOpts(sav || pas, sav, "", pas, pas)
         openEditor(
-            title = if (sav) "New Savings Account" else "New Account",
-            nameHint = if (sav) "Account name (e.g. Gold, Dollar, Bitcoin)" else "Account name",
+            title = when (kind) { 2 -> "New Savings Account"; 1 -> "New Passive Account"; else -> "New Account" },
+            nameHint = when (kind) {
+                2 -> "Account name (e.g. Gold, Dollar, Bitcoin)"
+                1 -> "Account name (e.g. Arcade, Meal card)"
+                else -> "Account name"
+            },
             name = "",
             amountLabel = "Starting balance",
             amount = null,
@@ -4662,8 +4683,8 @@ class MainActivity : Activity() {
             val id = nid++
             accs.add(
                 Acc(
-                    id, if (nm.isEmpty()) newAccName(sav) else nm, if (sav) r8(v) else r2(v),
-                    st.color, st.img, ao.hide, sav, if (sav) ao.unit.trim() else ""
+                    id, if (nm.isEmpty()) newAccName(kind) else nm, if (sav) r8(v) else r2(v),
+                    st.color, st.img, ao.hide, sav, if (sav) ao.unit.trim() else "", if (sav) false else ao.pas
                 )
             )
             saveCfg()
@@ -5031,7 +5052,7 @@ class MainActivity : Activity() {
         scrim.animate().alpha(1f).setDuration(DUR).setInterpolator(ease).start()
         sh.animate().translationY(0f).setDuration(DUR + 60L).setInterpolator(ease).start()
     }
-    // small sheet above the account editor: Hide from Income & Expense
+    // small sheet above the account editor: Exclude from Total Balance (non-savings) + Hide from Income & Expense
     private fun openAccOptionsOver(o: AccOpts, onChange: () -> Unit) {
         val f = frame ?: return
         if (over != null) return
@@ -5056,18 +5077,50 @@ class MainActivity : Activity() {
         )
         sh.addView(tv("Options", 18f, TEXT, true).apply { setPadding(dp(2), 0, 0, dp(10)) })
 
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(12), dp(12), dp(12))
-            background = box(BG, BORDER)
+        fun row(title: String, sub: String, sw: View): LinearLayout {
+            val r = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(12), dp(12), dp(12))
+                background = box(BG, BORDER)
+            }
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(tv(title, 14f, TEXT, true))
+            col.addView(tv(sub, 12f, SUB).apply { setPadding(0, dp(2), dp(8), 0) })
+            r.addView(col, lp(0, WRAP, 1f))
+            r.addView(sw, lp(dp(50), dp(28)))
+            return r
         }
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(tv("Hide from Income & Expense", 14f, TEXT, true))
-        col.addView(tv("Still available in Transfer", 12f, SUB).apply { setPadding(0, dp(2), dp(8), 0) })
-        row.addView(col, lp(0, WRAP, 1f))
-        row.addView(toggle(o.hide) { o.hide = it; onChange() }, lp(dp(50), dp(28)))
-        sh.addView(row, lp(MATCH, WRAP))
+
+        val hideSw = switchCtl(o.hide) { on ->
+            o.hide = on
+            o.auto = false
+            onChange()
+        }
+        if (!o.sav) {
+            val pasSw = switchCtl(o.pas) { on ->
+                o.pas = on
+                if (on && !o.hide) {
+                    // passive accounts start hidden from Income & Expense automatically (user can still turn off)
+                    o.hide = true
+                    o.auto = true
+                    hideSw.set(true)
+                } else if (!on && o.auto) {
+                    o.hide = false
+                    o.auto = false
+                    hideSw.set(false)
+                }
+                onChange()
+            }
+            sh.addView(
+                row("Passive account", "Excluded from Total Balance (e.g. arcade or meal card)", pasSw.view),
+                lp(MATCH, WRAP)
+            )
+        }
+        sh.addView(
+            row("Hide from Income & Expense", "Still available in Transfer", hideSw.view),
+            lp(MATCH, WRAP).apply { setMargins(0, if (o.sav) 0 else dp(8), 0, 0) }
+        )
 
         val done = tv("Done", 16f, BG, true).apply {
             gravity = Gravity.CENTER
@@ -5482,12 +5535,12 @@ class MainActivity : Activity() {
             head.addView(optBtn, 1)    // title is child 0, so this lands right before Delete
         }
 
-        // accounts only: "Options" button in the header (Hide from Income & Expense)
+        // accounts only: "Options" button in the header (Exclude from Total Balance, Hide from Income & Expense)
         if (accOpts != null) {
             val optBtn = tv("Options", 14f, SUB, true).apply {
                 setPadding(dp(12), dp(8), dp(4), dp(8))
             }
-            fun paintOpt() { optBtn.setTextColor(if (accOpts.hide) ACCENT else SUB) }
+            fun paintOpt() { optBtn.setTextColor(if (accOpts.hide || accOpts.pas) ACCENT else SUB) }
             optBtn.setOnClickListener {
                 openAccOptionsOver(accOpts) { paintOpt() }
             }
