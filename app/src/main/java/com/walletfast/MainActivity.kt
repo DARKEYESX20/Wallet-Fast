@@ -579,10 +579,11 @@ class MainActivity : Activity() {
         if (s == null) { defaults(); saveCfg(); return }
         try {
             applyCfg(parseCfg(JSONObject(s)))
+            saveCfg()
         } catch (e: Exception) {
+            // never overwrite an existing saved config if parsing fails
             defaults()
         }
-        saveCfg()
     }
 
     // reads the config JSON (also the "cfg" part of a backup); throws if it is not usable
@@ -698,8 +699,10 @@ class MainActivity : Activity() {
             .put("nid", nid).put("ac", autoClose).put("vib", vibrate).put("lang", lang).put("cv", 1).put("cats", catsJson())
     }
 
-    private fun saveCfg() {
-        getSharedPreferences("cfg", MODE_PRIVATE).edit().putString("cfg", cfgJson().toString()).apply()
+    @SuppressLint("ApplySharedPref")
+    private fun saveCfg(sync: Boolean = false) {
+        val ed = getSharedPreferences("cfg", MODE_PRIVATE).edit().putString("cfg", cfgJson().toString())
+        if (sync) ed.commit() else ed.apply()
     }
 
     // One-time rescue: an earlier build of this version wrote to "telefon.jsonl" by mistake.
@@ -965,7 +968,7 @@ class MainActivity : Activity() {
         a.img?.let { deleteImg(it) }
         accs.remove(a)
         if (active == a.id) active = (accs.firstOrNull { it.plain } ?: accs[0]).id
-        saveCfg()
+        saveCfg(true)
         render()
     }
 
@@ -1380,7 +1383,7 @@ class MainActivity : Activity() {
         txs.removeAll { it.id in ids }
         fold.remove("m$key")
         shown.remove(key)
-        saveCfg()
+        saveCfg(true)
         render()
     }
 
@@ -2229,7 +2232,7 @@ class MainActivity : Activity() {
                         snack("Can't be the active account")   // hidden and savings accounts can't be the active account
                     } else {
                         active = a.id
-                        saveCfg()
+                        saveCfg(true)
                         render()
                     }
                 }
@@ -2381,7 +2384,7 @@ class MainActivity : Activity() {
         vibrate = true
         lang = "tr"
         defaults()
-        saveCfg()
+        saveCfg(true)
         fold.clear()
         shown.clear()
         lastTapIdx = -1
@@ -2727,7 +2730,7 @@ class MainActivity : Activity() {
             return
         }
         applyCfg(b.cfg)
-        saveCfg()
+        saveCfg(true)
         loadTx()
         // photos that nothing uses anymore
         val keep = HashSet<String>()
@@ -3978,7 +3981,7 @@ class MainActivity : Activity() {
             val r = accRow(a, bals[a.id] ?: 0.0, a.id == active, BG, dp(64), 10, 17f, false)
             r.setOnClickListener {
                 active = a.id
-                saveCfg()
+                saveCfg(true)
                 render() // render() also closes the sheet, we stay on the Templates screen
             }
             pressFx(r, 0.98f)
