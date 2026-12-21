@@ -309,6 +309,7 @@ class MainActivity : Activity() {
         "Edit Template" to "Şablonu Düzenle",
         "New Template" to "Yeni Şablon",
         "Account name" to "Hesap adı",
+        "Account name (e.g. Gold, Dollar, Bitcoin)" to "Hesap adı (örn. Altın, Dolar, Bitcoin)",
         "Current balance" to "Mevcut bakiye",
         "Starting balance" to "Başlangıç bakiyesi",
         "Enter a name" to "Bir ad gir",
@@ -4570,7 +4571,7 @@ class MainActivity : Activity() {
         val canOpt = !a.plain || accs.any { it !== a && it.plain }
         openEditor(
             title = if (a.sav) "Edit Savings Account" else "Edit Account",
-            nameHint = "Account name",
+            nameHint = if (a.sav) "Account name (e.g. Gold, Dollar, Bitcoin)" else "Account name",
             name = a.name,
             amountLabel = "Current balance",
             amount = cur,
@@ -4607,7 +4608,7 @@ class MainActivity : Activity() {
         val ao = AccOpts(sav, sav, "")
         openEditor(
             title = if (sav) "New Savings Account" else "New Account",
-            nameHint = "Account name",
+            nameHint = if (sav) "Account name (e.g. Gold, Dollar, Bitcoin)" else "Account name",
             name = "",
             amountLabel = "Starting balance",
             amount = null,
