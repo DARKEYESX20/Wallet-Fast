@@ -2956,16 +2956,16 @@ class MainActivity : Activity() {
             // first row is the header: only its text column moves, the icon does not
             val t = if (i == 0 && first is ViewGroup && first.childCount > 0) first.getChildAt(0) else first
             t.alpha = 0f
-            t.translationY = -dp(14).toFloat()
+            t.translationY = -dp(10).toFloat()
             t.animate().alpha(1f).translationY(0f)
-                .setStartDelay(Math.min(i, 5) * 18L)
-                .setDuration(200L).setInterpolator(ease).start()
+                .setStartDelay(Math.min(i, 4) * 10L)
+                .setDuration(135L).setInterpolator(ease).start()
         }
     }
 
     private fun fadeIn(v: View) {
         v.alpha = 0f
-        v.animate().alpha(1f).setDuration(DUR).setInterpolator(ease).start()
+        v.animate().alpha(1f).setDuration(100L).setInterpolator(ease).start()
     }
 
     private fun buildNav(): View {
@@ -3087,7 +3087,7 @@ class MainActivity : Activity() {
                 alpha = 0.8f
                 rotation = from
             }
-            if (from != to) ic.post { ic.animate().rotation(to).setDuration(220L).setInterpolator(easeIO).start() }
+            if (from != to) ic.post { ic.animate().rotation(to).setDuration(150L).setInterpolator(easeIO).start() }
             btn.addView(ic, FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER))
             pressFx(btn, 0.88f)
             top.addView(btn, lp(dp(48), dp(48)).apply { setMargins(0, 0, -dp(8), 0) })
