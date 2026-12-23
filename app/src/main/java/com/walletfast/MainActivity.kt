@@ -17,6 +17,8 @@ import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Path
 import android.graphics.PathMeasure
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.view.animation.OvershootInterpolator
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
@@ -166,37 +168,55 @@ class MainActivity : Activity() {
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 
         companion object {
-            private val cache = HashMap<String, Bitmap>()
-            // üçgen dağılımlı noise (-1..1 seviye): standart TPDF dither
-            private val noise = FloatArray(128 * 128).also {
-                val r = java.util.Random(7)
-                for (i in it.indices) it[i] = r.nextFloat() + r.nextFloat() - 1f
+            private val cache = object : LinkedHashMap<String, Bitmap>(64, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean = size > 48
             }
+            // 16.16 fixed-point TPDF dither noise: (-0.5..+1.5) * 65536 (pre-baked +0.5f rounding bias)
+            private val noise16 = IntArray(128 * 128).also {
+                val r = java.util.Random(7)
+                for (i in it.indices) it[i] = ((r.nextFloat() + r.nextFloat() - 0.5f) * 65536f).toInt()
+            }
+            private var scratch = IntArray(0)
 
             fun make(top: Int, bottom: Int, w: Int, h: Int): Bitmap {
                 val key = "$top|$bottom|$w|$h"
                 cache[key]?.let { return it }
-                if (cache.size > 40) cache.clear()
-                val tr = ((top shr 16) and 0xFF).toFloat()
-                val tg = ((top shr 8) and 0xFF).toFloat()
-                val tb = (top and 0xFF).toFloat()
+                val tr = (top shr 16) and 0xFF
+                val tg = (top shr 8) and 0xFF
+                val tb = top and 0xFF
                 val dr = ((bottom shr 16) and 0xFF) - tr
                 val dg = ((bottom shr 8) and 0xFF) - tg
                 val db = (bottom and 0xFF) - tb
-                val ky = 0.85f / h      // ağırlıklı dikey, hafif çapraz: kart "cam" gibi durur
-                val kx = 0.15f / w
-                val px = IntArray(w * h)
+                val tr16 = tr shl 16
+                val tg16 = tg shl 16
+                val tb16 = tb shl 16
+                // 0.85 * 65536 = 55705.6 (vertical), 0.15 * 65536 = 9830.4 (horizontal)
+                val rStepY = Math.round(dr * 55705.6f / h)
+                val gStepY = Math.round(dg * 55705.6f / h)
+                val bStepY = Math.round(db * 55705.6f / h)
+                val rStepX = Math.round(dr * 9830.4f / w)
+                val gStepX = Math.round(dg * 9830.4f / w)
+                val bStepX = Math.round(db * 9830.4f / w)
+                val need = w * h
+                val px = if (scratch.size >= need) scratch else IntArray(need).also { scratch = it }
                 for (y in 0 until h) {
                     val ny = (y and 127) shl 7
-                    val ty = y * ky
+                    var rv = tr16 + y * rStepY
+                    var gv = tg16 + y * gStepY
+                    var bv = tb16 + y * bStepY
                     val o = y * w
                     for (x in 0 until w) {
-                        val t = ty + x * kx
-                        val n = noise[ny or (x and 127)] + 0.5f
-                        val r = (tr + dr * t + n).toInt().coerceIn(0, 255)
-                        val g = (tg + dg * t + n).toInt().coerceIn(0, 255)
-                        val b = (tb + db * t + n).toInt().coerceIn(0, 255)
+                        val n = noise16[ny or (x and 127)]
+                        var r = (rv + n) shr 16
+                        if (r < 0) r = 0 else if (r > 255) r = 255
+                        var g = (gv + n) shr 16
+                        if (g < 0) g = 0 else if (g > 255) g = 255
+                        var b = (bv + n) shr 16
+                        if (b < 0) b = 0 else if (b > 255) b = 255
                         px[o + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                        rv += rStepX
+                        gv += gStepX
+                        bv += bStepX
                     }
                 }
                 val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -209,16 +229,18 @@ class MainActivity : Activity() {
 
     // ---------- Winter / Christmas theme engine (Antigravity-style dark winter frost & snow) ----------
 
-    // Cached crystalline frost texture for card/sheet corners (created once lazily, ~100 KB, <2ms, API 26 safe)
+    // Cached crystalline frost texture for card/sheet corners (created once lazily, pre-rounded via DST_IN -> 0 clipPath on draw)
     private object FrostAtlas {
         private var cachedD = 0f
-        private var cornerBmp: Bitmap? = null
+        private var baseBmp: Bitmap? = null
+        private val rounded = HashMap<Int, Bitmap>()
 
-        fun corner(d: Float): Bitmap {
-            val prev = cornerBmp
+        private fun base(d: Float): Bitmap {
+            val prev = baseBmp
             if (prev != null && !prev.isRecycled && Math.abs(cachedD - d) < 0.01f) return prev
-            val w = Math.max(56, (112f * d).toInt())
-            val h = Math.max(36, (70f * d).toInt())
+            rounded.clear()
+            val w = Math.max(56, (108f * d).toInt())
+            val h = Math.max(34, (52f * d).toInt())
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val c = Canvas(bmp)
             val wf = w.toFloat()
@@ -271,11 +293,11 @@ class MainActivity : Activity() {
                 strokeCap = Paint.Cap.ROUND
             }
             for (i in 0 until 18) {
-                val deg = 100f + (i / 17f) * 76f + (rnd.nextFloat() - 0.5f) * 5f
+                val deg = 104f + (i / 17f) * 72f + (rnd.nextFloat() - 0.5f) * 5f
                 val radA = Math.toRadians(deg.toDouble())
-                var cx = wf - rnd.nextFloat() * 12f * d
-                var cy = rnd.nextFloat() * 9f * d
-                val totalLen = (22f + rnd.nextFloat() * 58f) * d
+                var cx = wf - rnd.nextFloat() * 11f * d
+                var cy = rnd.nextFloat() * 7f * d
+                val totalLen = (18f + rnd.nextFloat() * 38f) * d
                 val segs = 2 + rnd.nextInt(2)
                 var curA = radA
                 for (s in 0 until segs) {
@@ -310,8 +332,8 @@ class MainActivity : Activity() {
                 strokeCap = Paint.Cap.ROUND
             }
             for (i in 0 until 7) {
-                val gx = wf - (4f + rnd.nextFloat() * 42f) * d
-                val gy = (3f + rnd.nextFloat() * 28f) * d
+                val gx = wf - (4f + rnd.nextFloat() * 40f) * d
+                val gy = (3f + rnd.nextFloat() * 22f) * d
                 val r = (1.5f + rnd.nextFloat() * 1.9f) * d
                 val ga = (95 + rnd.nextInt(115)).coerceIn(80, 215)
                 glintP.strokeWidth = 0.52f * d
@@ -321,8 +343,37 @@ class MainActivity : Activity() {
             }
 
             cachedD = d
-            cornerBmp = bmp
+            baseBmp = bmp
             return bmp
+        }
+
+        fun corner(d: Float, radiusPx: Float = 0f): Bitmap {
+            val src = base(d)
+            val rk = Math.round(radiusPx)
+            if (rk <= 0) return src
+            rounded[rk]?.let { if (!it.isRecycled) return it }
+            val w = src.width
+            val h = src.height
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(out)
+            // Step 1: draw opaque rounded mask onto transparent `out` (outside the corner arc stays alpha 0)
+            val maskP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
+            val r = radiusPx
+            val maskPath = Path().apply {
+                addRoundRect(
+                    RectF(-w.toFloat(), 0f, w.toFloat(), h * 2f),
+                    floatArrayOf(0f, 0f, r, r, 0f, 0f, 0f, 0f),
+                    Path.Direction.CW
+                )
+            }
+            c.drawPath(maskPath, maskP)
+            // Step 2: composite full `src` with SRC_IN so every pixel outside the rounded arc is cleared to 0
+            val srcP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+            }
+            c.drawBitmap(src, 0f, 0f, srcP)
+            rounded[rk] = out
+            return out
         }
     }
 
@@ -416,16 +467,14 @@ class MainActivity : Activity() {
         }
     }
 
-    // Draws frost corners and subtle frosted-glass rim clipped to a card or sheet (0 alloc per draw)
+    // Draws pre-rounded frost corners and subtle frosted-glass rim with ZERO Canvas.clipPath() per draw (0 alloc)
     private inner class WinterOverlayDrawable(
         private val radius: Float,
         private val topOnly: Boolean = false,
         private val frostAlpha: Float = 0.88f,
         private val drawRim: Boolean = true
     ) : Drawable() {
-        private val clipPath = Path()
         private val rimPath = Path()
-        private val rect = RectF()
         private val rimRect = RectF()
         private val dst1 = RectF()
         private val dst2 = RectF()
@@ -433,26 +482,19 @@ class MainActivity : Activity() {
         private val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         private val a1 = (frostAlpha * 255f).toInt().coerceIn(0, 255)
         private val a2 = (frostAlpha * (if (topOnly) 0.58f else 0.68f) * 255f).toInt().coerceIn(0, 255)
+        private var cachedFrost: Bitmap? = null
         private var lastW = -1
         private var lastH = -1
 
         private fun rebuild(w: Float, h: Float) {
             val d = resources.displayMetrics.density
-            rect.set(0f, 0f, w, h)
-            clipPath.reset()
-            if (radius > 0f) {
-                if (topOnly) {
-                    clipPath.addRoundRect(rect, floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f), Path.Direction.CW)
-                } else {
-                    clipPath.addRoundRect(rect, radius, radius, Path.Direction.CW)
-                }
-            }
             if (frostAlpha > 0.01f) {
-                val frost = FrostAtlas.corner(d)
+                val frost = FrostAtlas.corner(d, radius)
+                cachedFrost = frost
                 val fw = Math.min(frost.width.toFloat(), w * 0.72f)
-                val fh = Math.min(frost.height.toFloat(), h * 0.88f)
+                val fh = Math.min(frost.height.toFloat(), h * 0.95f)
                 dst1.set(w - fw, 0f, w, fh)
-                dst2.set(-fw * 0.86f, 0f, 0f, fh * 0.82f)
+                dst2.set(-fw, 0f, 0f, fh)
             }
             if (drawRim) {
                 rimP.strokeWidth = 1f * d
@@ -482,11 +524,10 @@ class MainActivity : Activity() {
             }
             c.save()
             c.translate(bounds.left.toFloat(), bounds.top.toFloat())
-            if (radius > 0f) c.clipPath(clipPath)
 
-            // Crystalline frost in top-right (and bottom-left on cards, or top-left on sheets)
+            // Crystalline frost in top-right (and bottom-left on cards, or top-left on sheets) — pre-rounded, 0 clipPath
             if (frostAlpha > 0.01f) {
-                val frost = FrostAtlas.corner(resources.displayMetrics.density)
+                val frost = cachedFrost ?: FrostAtlas.corner(resources.displayMetrics.density, radius).also { cachedFrost = it }
                 bmpP.alpha = a1
                 c.drawBitmap(frost, null, dst1, bmpP)
 
@@ -625,6 +666,11 @@ class MainActivity : Activity() {
         override fun getOpacity(): Int = PixelFormat.OPAQUE
     }
 
+    // Precomputed 256-entry sine lookup table for 0-trig snowfall animation
+    private val SIN_LUT = FloatArray(256) { i -> Math.sin(i * (2.0 * Math.PI / 256.0)).toFloat() }
+    private val RAD_TO_LUT = (256.0 / (2.0 * Math.PI)).toFloat()
+    private fun fastSin(rad: Float): Float = SIN_LUT[(rad * RAD_TO_LUT).toInt() and 255]
+
     // Lightweight multi-layer gently drifting snowfall (capped at 60fps on 120Hz screens, 0 CPU when paused or off)
     private inner class WinterSnowView(private val fg: Boolean) : View(this@MainActivity) {
         private val count = if (fg) 9 else 42
@@ -710,8 +756,8 @@ class MainActivity : Activity() {
                 if (!running) return
                 val now = SystemClock.uptimeMillis()
                 val diff = now - lastMs
-                // Cap snowfall redraws to ~60fps so 120Hz panels don't burn double GPU/battery
-                if (diff < 15L) {
+                // Cap snowfall redraws to ~60fps without 60Hz beat-jitter skips (12ms < 16.67ms VSYNC)
+                if (diff < 12L) {
                     postOnAnimation(this)
                     return
                 }
@@ -765,19 +811,19 @@ class MainActivity : Activity() {
             val w = width.toFloat()
             if (!fg) {
                 for (i in 0 until starCount) {
-                    val tw = 0.30f + 0.70f * (0.5f + 0.5f * Math.sin((elapsed * ss[i] + sp[i]).toDouble()).toFloat())
+                    val tw = 0.30f + 0.70f * (0.5f + 0.5f * fastSin(elapsed * ss[i] + sp[i]))
                     val a = (tw * 155f).toInt().coerceIn(20, 175)
                     flakeP.color = (a shl 24) or if (i % 3 == 0) 0xCFE6FF else 0xFFFFFF
                     c.drawCircle(sx[i], sy[i], sr[i], flakeP)
                 }
             }
             for (i in 0 until count) {
-                val dx = Math.sin((elapsed * swaySpd[i] + phase[i]).toDouble()).toFloat() * swayAmp[i]
+                val dx = fastSin(elapsed * swaySpd[i] + phase[i]) * swayAmp[i]
                 var px = x[i] + dx
                 if (px < -r[i] * 3f) px += w + r[i] * 6f
                 else if (px > w + r[i] * 3f) px -= w + r[i] * 6f
                 val py = y[i]
-                val tw = if (layer[i] == 0) 0.65f + 0.35f * Math.sin((elapsed * 1.9f + phase[i]).toDouble()).toFloat() else 1f
+                val tw = if (layer[i] == 0) 0.65f + 0.35f * fastSin(elapsed * 1.9f + phase[i]) else 1f
                 val a = (baseA[i] * tw * 255f).toInt().coerceIn(14, 240)
                 if (layer[i] == 2) {
                     haloP.color = ((a * 0.24f).toInt() shl 24) or 0xC8E4FF
@@ -1544,6 +1590,7 @@ class MainActivity : Activity() {
         super.onResume()
         picking = false   // onRestart (if any) has already run; the picker is closed now
         updateWinterChrome()
+        for (a in jig.values) if (a.isPaused) a.resume()
     }
 
     override fun onPause() {
@@ -1556,6 +1603,7 @@ class MainActivity : Activity() {
         snowBack?.setActive(false)
         snowFront?.setActive(false)
         successFx?.stop()
+        for (a in jig.values) a.pause()
     }
 
     @Suppress("DEPRECATION")
@@ -5358,11 +5406,9 @@ class MainActivity : Activity() {
         }
         sv.addView(col)
         var cur = init.coerceIn(0, count - 1)
-        fun paintItems() {
-            items.forEachIndexed { i, t ->
-                t.setTextColor(if (i == cur) color else SUB)
-                t.alpha = if (i == cur) 1f else 0.5f
-            }
+        items.forEachIndexed { i, t ->
+            t.setTextColor(if (i == cur) color else SUB)
+            t.alpha = if (i == cur) 1f else 0.5f
         }
         fun nearest(): Int = Math.round(sv.scrollY / ih.toFloat()).coerceIn(0, count - 1)
         var last = -1
@@ -5381,8 +5427,12 @@ class MainActivity : Activity() {
         sv.setOnScrollChangeListener { _, _, _, _, _ ->
             val n = nearest()
             if (n != cur) {
+                val prev = cur
                 cur = n
-                paintItems()
+                items[prev].setTextColor(SUB)
+                items[prev].alpha = 0.5f
+                items[cur].setTextColor(color)
+                items[cur].alpha = 1f
                 onPick(n)
             }
         }
@@ -5399,7 +5449,6 @@ class MainActivity : Activity() {
             }
             false
         }
-        paintItems()
         sv.post { sv.scrollTo(0, cur * ih) }
         return sv
     }
@@ -5800,8 +5849,17 @@ class MainActivity : Activity() {
         rowAcc.addView(accView, lp(0, WRAP, 1f))
         sh.addView(rowAcc, lp(MATCH, WRAP).apply { setMargins(0, dp(10), 0, 0) })
 
+        // Transfer From / To rows are built lazily only when Transfer tab is opened/selected
         val chipsFrom = ArrayList<TextView>()
         val chipsTo = ArrayList<TextView>()
+        var hsFrom: HorizontalScrollView? = null
+        var hsTo: HorizontalScrollView? = null
+        var xferBuilt = false
+        val xferHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        sh.addView(xferHost, lp(MATCH, WRAP))
 
         fun xferAccRow(label: String, chips: ArrayList<TextView>): Pair<LinearLayout, HorizontalScrollView?> {
             for (a in qt) chips.add(chipView(a.name, true))
@@ -5810,12 +5868,6 @@ class MainActivity : Activity() {
             row.addView(rowLabel(label, 7), lp(lblW, WRAP))
             row.addView(view, lp(0, WRAP, 1f))
             return Pair(row, view as? HorizontalScrollView)
-        }
-
-        val (rowFrom, hsFrom) = xferAccRow("From", chipsFrom)
-        val (rowTo, hsTo) = xferAccRow("To", chipsTo)
-        for (r in listOf(rowFrom, rowTo)) {
-            sh.addView(r, lp(MATCH, WRAP).apply { setMargins(0, dp(10), 0, 0) })
         }
         val hint2 = tv("Transfer needs two accounts", 13f, SUB).apply {
             setPadding(dp(2), dp(14), 0, dp(4))
@@ -6017,10 +6069,41 @@ class MainActivity : Activity() {
             if (!mx) curBuf = 1
             amtLbl1.visibility = if (mx) View.VISIBLE else View.GONE
             amtBox2.visibility = if (mx) View.VISIBLE else View.GONE
-            amtTv2.text = moneyA(accOf(acc2), "", grp(buf2.toString()))
-            amtTv2.setTextColor(if (buf2.isEmpty()) SUB else kc(kind))
+            if (mx) {
+                amtTv2.text = moneyA(accOf(acc2), "", grp(buf2.toString()))
+                amtTv2.setTextColor(if (buf2.isEmpty()) SUB else kc(kind))
+            }
             amtTv.setTextColor(if (buf.isEmpty()) SUB else kc(kind))
             err.visibility = View.GONE
+        }
+
+        lateinit var paintFn: () -> Unit
+
+        fun ensureXferRows() {
+            if (xferBuilt || qt.size < 2) return
+            xferBuilt = true
+            val (rf, hf) = xferAccRow("From", chipsFrom)
+            val (rt, ht) = xferAccRow("To", chipsTo)
+            hsFrom = hf
+            hsTo = ht
+            xferHost.addView(rf, lp(MATCH, WRAP).apply { setMargins(0, dp(10), 0, 0) })
+            xferHost.addView(rt, lp(MATCH, WRAP).apply { setMargins(0, dp(10), 0, 0) })
+            chipsFrom.forEachIndexed { n, chip ->
+                chip.setOnClickListener {
+                    val id = qt[n].id
+                    if (id == acc2) acc2 = acc1          // picking the "to" account as "from" swaps them
+                    acc1 = id
+                    paintFn()
+                }
+            }
+            chipsTo.forEachIndexed { n, chip ->
+                chip.setOnClickListener {
+                    val id = qt[n].id
+                    if (id == acc1) acc1 = acc2          // picking the "from" account as "to" swaps them
+                    acc2 = id
+                    paintFn()
+                }
+            }
         }
 
         // everything that depends on the kind or on the chosen accounts
@@ -6038,18 +6121,23 @@ class MainActivity : Activity() {
             }
             rowCat.visibility = if (kind == 2) View.GONE else View.VISIBLE
             rowAcc.visibility = if (kind == 2) View.GONE else View.VISIBLE
-            rowFrom.visibility = if (kind == 2 && two) View.VISIBLE else View.GONE
-            rowTo.visibility = if (kind == 2 && two) View.VISIBLE else View.GONE
+            if (kind == 2 && two) {
+                ensureXferRows()
+                xferHost.visibility = View.VISIBLE
+                styleChips(chipsFrom, qt, acc1, c)
+                styleChips(chipsTo, qt, acc2, c)
+            } else {
+                xferHost.visibility = View.GONE
+                styleChips(chipsAcc, qa, acc1, c)
+            }
             hint2.visibility = if (kind == 2 && !two) View.VISIBLE else View.GONE
-            styleChips(chipsAcc, qa, acc1, c)
-            styleChips(chipsFrom, qt, acc1, c)
-            styleChips(chipsTo, qt, acc2, c)
             saveBtn.background = tap(c)
             catOk.background = tap(c)
             dateF.restyle()
             frames()
             amount()
         }
+        paintFn = { paint() }
 
         // scroll a sideways-scrolling chip row so the selected account is visible
         fun reveal(hs: HorizontalScrollView?, chips: List<TextView>, list: List<Acc>, sel: Int) {
@@ -6083,22 +6171,6 @@ class MainActivity : Activity() {
         }
         chipsAcc.forEachIndexed { n, chip ->
             chip.setOnClickListener { acc1 = qa[n].id; paint() }
-        }
-        chipsFrom.forEachIndexed { n, chip ->
-            chip.setOnClickListener {
-                val id = qt[n].id
-                if (id == acc2) acc2 = acc1          // picking the "to" account as "from" swaps them
-                acc1 = id
-                paint()
-            }
-        }
-        chipsTo.forEachIndexed { n, chip ->
-            chip.setOnClickListener {
-                val id = qt[n].id
-                if (id == acc1) acc1 = acc2          // picking the "from" account as "to" swaps them
-                acc2 = id
-                paint()
-            }
         }
         for ((k, key) in keyViews) {
             key.setOnClickListener { val two = curBuf == 2 && mixed(); press(if (two) buf2 else buf, k, decOf(if (two) acc2 else acc1)); amount() }
