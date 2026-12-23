@@ -1758,9 +1758,24 @@ class MainActivity : Activity() {
             return
         }
         if (!canDelete(a)) return
+        // Preserve balances of every other account involved in transfers with this account
+        val delta = HashMap<Int, Double>()
+        for (x in txs) {
+            if (x.to < 0) continue
+            if (x.acc == a.id && x.to != a.id) {
+                delta[x.to] = (delta[x.to] ?: 0.0) + inAmt(x)
+            } else if (x.to == a.id && x.acc != a.id) {
+                delta[x.acc] = (delta[x.acc] ?: 0.0) - x.amt
+            }
+        }
         if (!purgeAccountTx(a.id)) {
             snack("Couldn't delete account")
             return
+        }
+        for (other in accs) {
+            if (other.id == a.id) continue
+            val d = delta[other.id] ?: continue
+            other.open = rnd(other, other.open + d)
         }
         txs.removeAll { it.acc == a.id || it.to == a.id }
         // templates that charged this account go back to "Active account"
@@ -1779,11 +1794,17 @@ class MainActivity : Activity() {
             deleteAccount(a)
             return
         }
+        val hasXfer = txs.any { it.to >= 0 && (it.acc == a.id || it.to == a.id) }
         val what = cnt(n, "transaction")
-        val msg = if (lang == "tr")
-            "\u201C${a.name}\u201D ve içindeki $what kalıcı olarak silinecek. Bu işlem geri alınamaz."
-        else
-            "\u201C${a.name}\u201D and its $what will be permanently deleted. This can't be undone."
+        val msg = if (lang == "tr") {
+            "\u201C${a.name}\u201D ve içindeki $what kalıcı olarak silinecek." +
+                    (if (hasXfer) " Diğer hesapların bakiyesi değişmeyecek." else "") +
+                    " Bu işlem geri alınamaz."
+        } else {
+            "\u201C${a.name}\u201D and its $what will be permanently deleted." +
+                    (if (hasXfer) " Other accounts' balances won't change." else "") +
+                    " This can't be undone."
+        }
         openConfirm("Delete account?", msg, "Delete") { deleteAccount(a) }
     }
 
