@@ -16,6 +16,7 @@ import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Path
+import android.graphics.PathMeasure
 import android.view.animation.OvershootInterpolator
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
@@ -879,6 +880,292 @@ class MainActivity : Activity() {
         )
     }
 
+    // ---------- Premium animated success checkmark (Apple Pay / Stripe style, 0 alloc onDraw, API 26+) ----------
+    private inner class SuccessCheckView : View(this@MainActivity) {
+        private val glowP = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val diskP = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val diskRimP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val ringP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val pulseP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val sparkP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val tickGlowP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val tickP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+
+        private val ringRect = RectF()
+        private val fullTickPath = Path()
+        private val drawTickPath = Path()
+        private val tickMeasure = PathMeasure()
+        private var tickLen = 0f
+
+        // 6 minimalist burst ray directions (precomputed cos/sin, 0 trig per frame)
+        private val rayCos = FloatArray(6)
+        private val raySin = FloatArray(6)
+
+        private var cx = 0f
+        private var cy = 0f
+        private var diskR = 0f
+        private var ringR = 0f
+        private var d = 1f
+        private var accent = ACCENT
+        private var shaderAccent = 0
+        private var shaderWinter = false
+        private var ready = false
+
+        private var running = false
+        private var startMs = 0L
+        private var durMs = 560L
+        private var progress = 0f
+        private var onDone: (() -> Unit)? = null
+
+        init {
+            isClickable = false
+            isFocusable = false
+            visibility = View.GONE
+            for (i in 0 until 6) {
+                val a = Math.toRadians(i * 60.0 - 45.0)
+                rayCos[i] = Math.cos(a).toFloat()
+                raySin[i] = Math.sin(a).toFloat()
+            }
+        }
+
+        private fun rebuildShaders() {
+            if (cx <= 0f || cy <= 0f) return
+            val win = isWinter()
+            val rgb = accent and 0x00FFFFFF
+            glowP.shader = RadialGradient(
+                cx, cy, diskR * 1.95f,
+                intArrayOf((0x48 shl 24) or rgb, (0x1A shl 24) or rgb, 0x00000000),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            diskP.shader = LinearGradient(
+                cx, cy - diskR, cx, cy + diskR,
+                if (win) intArrayOf(0xF2182132.toInt(), 0xF20D121C.toInt())
+                else intArrayOf(0xF21B1C22.toInt(), 0xF20F1014.toInt()),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            diskRimP.strokeWidth = 1.0f * d
+            diskRimP.shader = LinearGradient(
+                cx, cy - diskR, cx, cy + diskR,
+                intArrayOf(0x40FFFFFF, 0x10FFFFFF, 0x22FFFFFF),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            shaderAccent = accent
+            shaderWinter = win
+        }
+
+        private fun rebuildGeometry(w: Int, h: Int) {
+            d = resources.displayMetrics.density
+            cx = w * 0.5f
+            cy = h * 0.5f
+            diskR = 38f * d
+            ringR = 35.5f * d
+            ringRect.set(cx - ringR, cy - ringR, cx + ringR, cy + ringR)
+            ringP.strokeWidth = 3.2f * d
+            tickP.strokeWidth = 4.2f * d
+            tickGlowP.strokeWidth = 8.4f * d
+            sparkP.strokeWidth = 1.85f * d
+
+            // Optically balanced Apple/Stripe proportion checkmark
+            fullTickPath.reset()
+            fullTickPath.moveTo(cx - 13.5f * d, cy + 0.5f * d)
+            fullTickPath.lineTo(cx - 3.5f * d, cy + 10.5f * d)
+            fullTickPath.lineTo(cx + 14.8f * d, cy - 10.2f * d)
+            tickMeasure.setPath(fullTickPath, false)
+            tickLen = tickMeasure.length
+            ready = true
+            rebuildShaders()
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w > 0 && h > 0) rebuildGeometry(w, h)
+        }
+
+        private fun easeOutCubic(t: Float): Float {
+            val f = 1f - t.coerceIn(0f, 1f)
+            return 1f - f * f * f
+        }
+
+        private fun easeInCubic(t: Float): Float {
+            val c = t.coerceIn(0f, 1f)
+            return c * c * c
+        }
+
+        private fun easeOutBack(t: Float): Float {
+            val c = t.coerceIn(0f, 1f) - 1f
+            val s = 1.42f
+            return 1f + c * c * ((s + 1f) * c + s)
+        }
+
+        private val ticker = object : Runnable {
+            override fun run() {
+                if (!running) return
+                val u = (SystemClock.uptimeMillis() - startMs).toFloat() / durMs.toFloat()
+                if (u >= 1f) {
+                    running = false
+                    progress = 1f
+                    visibility = View.GONE
+                    val cb = onDone
+                    onDone = null
+                    cb?.invoke()
+                    return
+                }
+                progress = u.coerceIn(0f, 1f)
+                invalidate()
+                postOnAnimation(this)
+            }
+        }
+
+        fun play(color: Int = ACCENT, fast: Boolean = false, onEnd: (() -> Unit)? = null) {
+            removeCallbacks(ticker)
+            accent = color
+            if (ready && (shaderAccent != color || shaderWinter != isWinter())) rebuildShaders()
+            durMs = if (fast) 380L else 560L
+            onDone = onEnd
+            progress = 0f
+            startMs = SystemClock.uptimeMillis()
+            running = true
+            visibility = View.VISIBLE
+            bringToFront()
+            invalidate()
+            postOnAnimation(ticker)
+        }
+
+        fun stop() {
+            running = false
+            onDone = null
+            removeCallbacks(ticker)
+            visibility = View.GONE
+        }
+
+        override fun onDetachedFromWindow() {
+            super.onDetachedFromWindow()
+            stop()
+        }
+
+        override fun onDraw(c: Canvas) {
+            if (!ready || !running) return
+            val u = progress
+            val rgb = accent and 0x00FFFFFF
+
+            // 1. Master scale, opacity and gentle upward lift on exit
+            val inScale = if (u < 0.24f) 0.64f + 0.36f * easeOutBack(u / 0.24f) else 1f
+            val popScale = if (u in 0.38f..0.58f) {
+                1f + 0.068f * Math.sin(((u - 0.38f) / 0.20f) * Math.PI).toFloat()
+            } else 1f
+            val outT = if (u > 0.76f) easeInCubic((u - 0.76f) / 0.24f) else 0f
+            val inAlpha = if (u < 0.12f) easeOutCubic(u / 0.12f) else 1f
+            val masterA = (inAlpha * (1f - outT)).coerceIn(0f, 1f)
+            if (masterA <= 0.005f) return
+            val scale = inScale * popScale * (1f - 0.12f * outT)
+            val liftY = -8f * d * outT
+
+            c.save()
+            c.translate(0f, liftY)
+
+            // 2. Expanding outer shock ring + 6 minimalist sparkle rays at completion moment
+            if (u in 0.36f..0.76f) {
+                val bt = ((u - 0.36f) / 0.40f).coerceIn(0f, 1f)
+                val eb = easeOutCubic(bt)
+                val fade = (1f - eb) * (1f - eb) * masterA
+                val pulseA = (fade * 0.56f * 255f).toInt().coerceIn(0, 255)
+                if (pulseA > 2) {
+                    pulseP.strokeWidth = (2.4f - 1.6f * eb) * d
+                    pulseP.color = (pulseA shl 24) or rgb
+                    c.drawCircle(cx, cy, ringR + 22f * d * eb, pulseP)
+                }
+                val rayA = (Math.sin(bt * Math.PI).toFloat() * masterA * 0.85f * 255f).toInt().coerceIn(0, 255)
+                if (rayA > 2) {
+                    sparkP.color = (rayA shl 24) or rgb
+                    val rIn = diskR + (5f + 13f * eb) * d
+                    val rOut = diskR + (10.5f + 14.5f * eb) * d
+                    if (rOut > rIn + 0.5f) {
+                        for (i in 0 until 6) {
+                            val cos = rayCos[i]
+                            val sin = raySin[i]
+                            c.drawLine(cx + cos * rIn, cy + sin * rIn, cx + cos * rOut, cy + sin * rOut, sparkP)
+                        }
+                    }
+                }
+            }
+
+            c.scale(scale, scale, cx, cy)
+
+            // 3. Soft emerald/purple radial aura behind the dark glass badge
+            val glowA = (masterA * (0.75f + 0.25f * (if (u in 0.35f..0.60f) 1f else 0.7f)) * 255f).toInt().coerceIn(0, 255)
+            glowP.alpha = glowA
+            c.drawCircle(cx, cy, diskR * 1.95f, glowP)
+
+            // 4. Dark frosted-glass disc + subtle specular glass rim
+            val discA = (masterA * 255f).toInt().coerceIn(0, 255)
+            diskP.alpha = discA
+            c.drawCircle(cx, cy, diskR, diskP)
+            diskRimP.alpha = discA
+            c.drawCircle(cx, cy, diskR - 0.5f * d, diskRimP)
+
+            // 5. Smooth circular progress ring sweeping 0 -> 360 deg
+            if (u > 0.03f) {
+                val rt = easeOutCubic(((u - 0.03f) / 0.30f).coerceIn(0f, 1f))
+                val rA = (masterA * 245f).toInt().coerceIn(0, 255)
+                ringP.color = (rA shl 24) or rgb
+                c.drawArc(ringRect, -90f, 360f * rt, false, ringP)
+            }
+
+            // 6. Signature checkmark drawn smoothly via PathMeasure (API 26 HWUI safe via rLineTo(0,0))
+            if (u > 0.16f && tickLen > 0f) {
+                val tt = easeOutCubic(((u - 0.16f) / 0.28f).coerceIn(0f, 1f))
+                drawTickPath.reset()
+                tickMeasure.getSegment(0f, tickLen * tt, drawTickPath, true)
+                drawTickPath.rLineTo(0f, 0f)
+                val tgA = (masterA * 0.28f * 255f).toInt().coerceIn(0, 255)
+                tickGlowP.color = (tgA shl 24) or rgb
+                c.drawPath(drawTickPath, tickGlowP)
+                val tA = (masterA * 255f).toInt().coerceIn(0, 255)
+                val tickRgb = if (accent == PURPLE) 0xF8F5FF else 0xF4FFF8
+                tickP.color = (tA shl 24) or tickRgb
+                c.drawPath(drawTickPath, tickP)
+            }
+
+            c.restore()
+        }
+    }
+
+    private fun playSuccess(color: Int = ACCENT, closeAfter: Boolean = false) {
+        val fx = successFx
+        if (fx == null) {
+            if (closeAfter) quit()
+            return
+        }
+        if (closeAfter) {
+            pendingQuit = true
+            fx.play(color, fast = true) {
+                if (pendingQuit) {
+                    pendingQuit = false
+                    quit()
+                }
+            }
+        } else {
+            fx.play(color, fast = false, onEnd = null)
+        }
+    }
+
     private val BG = 0xFF070708.toInt()
     private val CARD = 0xFF131315.toInt()
     private val KEY = 0xFF1D1D20.toInt()
@@ -1127,6 +1414,8 @@ class MainActivity : Activity() {
     private var frame: FrameLayout? = null
     private var snowBack: WinterSnowView? = null
     private var snowFront: WinterSnowView? = null
+    private var successFx: SuccessCheckView? = null
+    private var pendingQuit = false
     private var sheet: View? = null
     private lateinit var file: File
     private lateinit var fontReg: Typeface
@@ -1188,12 +1477,19 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        if (pendingQuit) {
+            pendingQuit = false
+            quit()
+            return
+        }
         snowBack?.setActive(false)
         snowFront?.setActive(false)
+        successFx?.stop()
     }
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
+        if (pendingQuit) return
         when {
             over != null -> closeOver()
             sheet != null -> if (sheet === addMenu) closeAddMenu() else closeSheet()
@@ -1206,6 +1502,7 @@ class MainActivity : Activity() {
 
     // Swipe left/right anywhere on screen to switch tabs (threshold based, no live drag)
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (pendingQuit) return true
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 swX = ev.rawX
@@ -1545,10 +1842,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun addTx(label: String, amt: Double, acc: Int, to: Int = -1, cat: String = "", t: Long = System.currentTimeMillis(), tpl: String = "", amt2: Double = -1.0) {
+    private fun addTx(label: String, amt: Double, acc: Int, to: Int = -1, cat: String = "", t: Long = System.currentTimeMillis(), tpl: String = "", amt2: Double = -1.0): Boolean {
         if (cfgCorrupt) {
             snack("Saving is paused until settings are restored")
-            return
+            return false
         }
         val tx = Tx(UUID.randomUUID().toString(), t, acc, label, amt, to, cat, tpl, amt2)
         txs.add(tx)
@@ -1559,6 +1856,7 @@ class MainActivity : Activity() {
         if (tpl.isNotEmpty()) o.put("tpl", tpl)
         if (amt2 >= 0.0) o.put("a2", amt2)
         append(o)
+        return true
     }
 
     private fun openTxEditor(tx: Tx) =
@@ -2398,8 +2696,11 @@ class MainActivity : Activity() {
         buildFab(f, nav)
         val sf = WinterSnowView(true)
         f.addView(sf, FrameLayout.LayoutParams(MATCH, MATCH))
+        val sfx = SuccessCheckView()
+        f.addView(sfx, FrameLayout.LayoutParams(dp(168), dp(168), Gravity.CENTER).apply { bottomMargin = dp(24) })
         snowBack = sb
         snowFront = sf
+        successFx = sfx
         updateWinterChrome()
         setContentView(f)
     }
@@ -2862,9 +3163,11 @@ class MainActivity : Activity() {
                         if (now - lastTap < gap) return@setOnClickListener
                         lastTap = now
                         lastTapIdx = idx
-                        addTx(t.label, t.amt, accOf(t.acc)?.id ?: active, -1, t.cat, tpl = t.id)
-                        buzz()
-                        if (autoClose) quit() else render()
+                        if (addTx(t.label, t.amt, accOf(t.acc)?.id ?: active, -1, t.cat, tpl = t.id)) {
+                            buzz()
+                            render()
+                            playSuccess(ACCENT, closeAfter = autoClose)
+                        }
                     }
                 }
             }
@@ -5428,8 +5731,9 @@ class MainActivity : Activity() {
             val picked = cat
             val whenMs = dateF.time()
             closeSheet()
+            var ok = false
             if (ed == null) {
-                when (kind) {
+                ok = when (kind) {
                     0 -> addTx(note, v, acc1, -1, picked, whenMs)
                     1 -> addTx(note, if (v == 0.0) 0.0 else -v, acc1, -1, picked, whenMs)
                     else -> addTx(note, v, acc1, acc2, "", whenMs, amt2 = v2)
@@ -5440,12 +5744,18 @@ class MainActivity : Activity() {
                 if (updateTx(nw)) {
                     val i = txs.indexOf(ed)
                     if (i >= 0) txs[i] = nw
-                } else {
+                    ok = true
+                } else if (!cfgCorrupt) {
                     snack("Couldn't save entry")
                 }
             }
-            buzz()
-            render()
+            if (ok) {
+                buzz()
+                render()
+                playSuccess(if (kind == 2) PURPLE else ACCENT, closeAfter = false)
+            } else {
+                render()
+            }
         }
 
         // ----- show it -----
@@ -5893,9 +6203,11 @@ class MainActivity : Activity() {
                 }
                 val v = r2(buf.toString().toDoubleOrNull() ?: 0.0)
                 closeSheet()
-                addTx(t.label, if (expense && v != 0.0) -v else v, accId, -1, t.cat, tpl = t.id)
-                buzz()
-                if (autoClose) quit() else render()
+                if (addTx(t.label, if (expense && v != 0.0) -v else v, accId, -1, t.cat, tpl = t.id)) {
+                    buzz()
+                    render()
+                    playSuccess(ACCENT, closeAfter = autoClose)
+                }
             }
         }
         pressFx(saveBtn, 0.97f)
