@@ -54,6 +54,8 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import android.graphics.BitmapShader
+import android.graphics.LinearGradient
+import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
@@ -103,7 +105,7 @@ class MainActivity : Activity() {
     private class Cfg(
         val accs: List<Acc>, val tpls: List<Tpl>, val active: Int,
         val nid: Int, val autoClose: Boolean, val vibrate: Boolean, val lang: String,
-        val cats: List<Cat>
+        val cats: List<Cat>, val winterMode: Int = 0
     )
 
     // a parsed backup file, checked and ready to be applied
@@ -204,6 +206,679 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------- Winter / Christmas theme engine (Antigravity-style dark winter frost & snow) ----------
+
+    // Cached crystalline frost texture for card/sheet corners (created once lazily, ~100 KB, <2ms, API 26 safe)
+    private object FrostAtlas {
+        private var cachedD = 0f
+        private var cornerBmp: Bitmap? = null
+
+        fun corner(d: Float): Bitmap {
+            val prev = cornerBmp
+            if (prev != null && !prev.isRecycled && Math.abs(cachedD - d) < 0.01f) return prev
+            val w = Math.max(56, (112f * d).toInt())
+            val h = Math.max(36, (70f * d).toInt())
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            val wf = w.toFloat()
+            val hf = h.toFloat()
+
+            // 1. Soft cold blue-white radial haze hugging the top-right corner
+            val hazeP = Paint(Paint.ANTI_ALIAS_FLAG)
+            c.save()
+            c.scale(1f, hf / wf, wf, 0f)
+            hazeP.shader = RadialGradient(
+                wf, 0f, wf * 0.96f,
+                intArrayOf(0x46E0F2FF.toInt(), 0x22B4D6FA.toInt(), 0x0A8FBCE8.toInt(), 0x008FBCE8),
+                floatArrayOf(0f, 0.34f, 0.70f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(wf, 0f, wf * 0.96f, hazeP)
+            c.restore()
+
+            // 2. Organic fine frost dust (fast squared falloff, wavy natural frost boundary)
+            val rnd = java.util.Random(20261225L)
+            val dustP = Paint(Paint.ANTI_ALIAS_FLAG)
+            val count = 980
+            for (i in 0 until count) {
+                val u = rnd.nextFloat()
+                val v = rnd.nextFloat()
+                val dx = 1f - u
+                val dy = v
+                val d2 = dx * dx + dy * dy
+                if (d2 > 1.18f) continue
+                val ang = Math.atan2(dy.toDouble(), dx.toDouble()).toFloat()
+                val edge = 0.86f + 0.15f * Math.sin((ang * 5.2f + 0.5f).toDouble()).toFloat() +
+                        0.06f * Math.sin((ang * 11.7f + 1.9f).toDouble()).toFloat()
+                val dist = Math.sqrt(d2.toDouble()).toFloat() / edge
+                if (dist >= 1f) continue
+                val inv = 1f - dist
+                val fall = inv * inv
+                if (rnd.nextFloat() > 0.14f + 0.86f * fall) continue
+                val a = ((18f + 188f * fall) * (0.45f + 0.55f * rnd.nextFloat())).toInt().coerceIn(8, 222)
+                val cool = rnd.nextFloat()
+                dustP.color = if (cool < 0.35f) (a shl 24) or 0xFFFFFF
+                else if (cool < 0.78f) (a shl 24) or 0xDCEEFF
+                else (a shl 24) or 0xB4D7FA
+                val rad = (0.34f + rnd.nextFloat() * 0.70f * (0.45f + 0.55f * fall)) * d
+                c.drawCircle(u * wf, v * hf, rad, dustP)
+            }
+
+            // 3. Razor-fine dendritic frost crystal needles radiating from the corner
+            val lineP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+            }
+            for (i in 0 until 18) {
+                val deg = 100f + (i / 17f) * 76f + (rnd.nextFloat() - 0.5f) * 5f
+                val radA = Math.toRadians(deg.toDouble())
+                var cx = wf - rnd.nextFloat() * 12f * d
+                var cy = rnd.nextFloat() * 9f * d
+                val totalLen = (22f + rnd.nextFloat() * 58f) * d
+                val segs = 2 + rnd.nextInt(2)
+                var curA = radA
+                for (s in 0 until segs) {
+                    val segLen = totalLen / segs * (0.75f + 0.4f * rnd.nextFloat())
+                    val nx = cx + Math.cos(curA).toFloat() * segLen
+                    val ny = cy + Math.sin(curA).toFloat() * segLen
+                    val t = 1f - s.toFloat() / segs
+                    val alpha = (28 + (68 * t * (0.5f + 0.5f * rnd.nextFloat())).toInt()).coerceIn(14, 110)
+                    lineP.strokeWidth = (0.40f + 0.40f * t) * d
+                    lineP.color = (alpha shl 24) or 0xE8F5FF
+                    c.drawLine(cx, cy, nx, ny, lineP)
+                    val twigs = 1 + rnd.nextInt(2)
+                    for (tw in 0 until twigs) {
+                        val f = 0.35f + 0.45f * rnd.nextFloat()
+                        val bx = cx + (nx - cx) * f
+                        val by = cy + (ny - cy) * f
+                        val side = if (rnd.nextBoolean()) 1.0 else -1.0
+                        val ba = curA + side * Math.toRadians(28.0 + rnd.nextFloat() * 24.0)
+                        val bl = segLen * (0.32f + 0.28f * rnd.nextFloat())
+                        lineP.strokeWidth = 0.36f * d
+                        lineP.color = ((alpha * 0.65f).toInt() shl 24) or 0xD8ECFF
+                        c.drawLine(bx, by, bx + Math.cos(ba).toFloat() * bl, by + Math.sin(ba).toFloat() * bl, lineP)
+                    }
+                    cx = nx; cy = ny
+                    curA += (rnd.nextFloat() - 0.5f) * 0.26
+                }
+            }
+
+            // 4. Tiny 4-point ice crystal glints near the corner
+            val glintP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+            }
+            for (i in 0 until 7) {
+                val gx = wf - (4f + rnd.nextFloat() * 42f) * d
+                val gy = (3f + rnd.nextFloat() * 28f) * d
+                val r = (1.5f + rnd.nextFloat() * 1.9f) * d
+                val ga = (95 + rnd.nextInt(115)).coerceIn(80, 215)
+                glintP.strokeWidth = 0.52f * d
+                glintP.color = (ga shl 24) or 0xFFFFFF
+                c.drawLine(gx - r, gy, gx + r, gy, glintP)
+                c.drawLine(gx, gy - r, gx, gy + r, glintP)
+            }
+
+            cachedD = d
+            cornerBmp = bmp
+            return bmp
+        }
+    }
+
+    // Precomputed wind-sculpted 3D snow drift geometry + paints (rebuilt only on size change -> 0 alloc onDraw)
+    private class SnowDriftCache {
+        private val body = Path()
+        private val topLine = Path()
+        private val shadowP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private var ready = false
+        private var shadowDy = 0f
+        private var drawShadow = true
+
+        fun build(
+            left: Float, right: Float, baseY: Float, maxH: Float,
+            edgeR: Float, seed: Int, d: Float,
+            dip: Float = 1.6f * d, withShadow: Boolean = true, bodyAlpha: Int = 255
+        ) {
+            val w = right - left
+            if (w <= 4f || maxH <= 0.5f) { ready = false; return }
+            val s1 = (seed * 1.37f) % 6.283f
+            val s2 = (seed * 2.91f + 1.1f) % 6.283f
+            val s3 = (seed * 4.73f + 2.4f) % 6.283f
+            val s4 = (seed * 7.19f + 0.7f) % 6.283f
+            val steps = Math.max(22, (w / Math.max(2.5f, 2.2f * d)).toInt().coerceAtMost(160))
+            val xs = FloatArray(steps + 1)
+            val topYs = FloatArray(steps + 1)
+            val botYs = FloatArray(steps + 1)
+            val effEdge = Math.min(edgeR, w * 0.24f)
+
+            for (i in 0..steps) {
+                val u = i.toFloat() / steps
+                val x = left + u * w
+                val distE = Math.min(x - left, right - x)
+                val taper = if (effEdge > 0.5f && distE < effEdge) {
+                    Math.sin((distE / effEdge) * (Math.PI / 2.0)).toFloat()
+                } else 1f
+                val wave = 0.54f +
+                        0.22f * Math.sin((u * 2.4f * Math.PI + s1).toDouble()).toFloat() +
+                        0.14f * Math.sin((u * 5.7f * Math.PI + s2).toDouble()).toFloat() +
+                        0.07f * Math.sin((u * 11.3f * Math.PI + s3).toDouble()).toFloat() +
+                        0.04f * Math.sin((u * 18.9f * Math.PI + s4).toDouble()).toFloat()
+                val h = maxH * wave.coerceIn(0.32f, 1.0f) * taper
+                val bWave = dip * (0.45f + 0.55f * Math.sin((u * 4.3f * Math.PI + s2).toDouble()).toFloat()) * taper
+                xs[i] = x
+                topYs[i] = baseY - h
+                botYs[i] = baseY + bWave
+            }
+
+            body.reset()
+            topLine.reset()
+            body.moveTo(xs[0], baseY)
+            topLine.moveTo(xs[0], topYs[0])
+            for (i in 0..steps) {
+                body.lineTo(xs[i], topYs[i])
+                if (i > 0) topLine.lineTo(xs[i], topYs[i])
+            }
+            for (i in steps downTo 0) body.lineTo(xs[i], botYs[i])
+            body.close()
+
+            drawShadow = withShadow
+            shadowDy = 1.5f * d
+            shadowP.color = ((0x48 * bodyAlpha / 255) shl 24) or 0x000712
+            fillP.alpha = bodyAlpha
+            fillP.shader = LinearGradient(
+                0f, baseY - maxH, 0f, baseY + dip,
+                intArrayOf(0xFFF7FBFF.toInt(), 0xFFE2EFFD.toInt(), 0xFFB8D2EB.toInt()),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            rimP.strokeWidth = 0.85f * d
+            rimP.color = ((0xDE * bodyAlpha / 255) shl 24) or 0xFFFFFF
+            ready = true
+        }
+
+        fun draw(c: Canvas) {
+            if (!ready) return
+            if (drawShadow) {
+                c.save()
+                c.translate(0f, shadowDy)
+                c.drawPath(body, shadowP)
+                c.restore()
+            }
+            c.drawPath(body, fillP)
+            c.drawPath(topLine, rimP)
+        }
+    }
+
+    // Draws frost corners and subtle frosted-glass rim clipped to a card or sheet (0 alloc per draw)
+    private inner class WinterOverlayDrawable(
+        private val radius: Float,
+        private val topOnly: Boolean = false,
+        private val frostAlpha: Float = 0.88f,
+        private val drawRim: Boolean = true
+    ) : Drawable() {
+        private val clipPath = Path()
+        private val rimPath = Path()
+        private val rect = RectF()
+        private val rimRect = RectF()
+        private val dst1 = RectF()
+        private val dst2 = RectF()
+        private val bmpP = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val a1 = (frostAlpha * 255f).toInt().coerceIn(0, 255)
+        private val a2 = (frostAlpha * (if (topOnly) 0.58f else 0.68f) * 255f).toInt().coerceIn(0, 255)
+        private var lastW = -1
+        private var lastH = -1
+
+        private fun rebuild(w: Float, h: Float) {
+            val d = resources.displayMetrics.density
+            rect.set(0f, 0f, w, h)
+            clipPath.reset()
+            if (radius > 0f) {
+                if (topOnly) {
+                    clipPath.addRoundRect(rect, floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f), Path.Direction.CW)
+                } else {
+                    clipPath.addRoundRect(rect, radius, radius, Path.Direction.CW)
+                }
+            }
+            if (frostAlpha > 0.01f) {
+                val frost = FrostAtlas.corner(d)
+                val fw = Math.min(frost.width.toFloat(), w * 0.72f)
+                val fh = Math.min(frost.height.toFloat(), h * 0.88f)
+                dst1.set(w - fw, 0f, w, fh)
+                dst2.set(-fw * 0.86f, 0f, 0f, fh * 0.82f)
+            }
+            if (drawRim) {
+                rimP.strokeWidth = 1f * d
+                rimP.shader = LinearGradient(
+                    0f, 0f, 0f, h,
+                    intArrayOf(0x4ADCF0FF.toInt(), 0x1A90BBE8.toInt(), 0x26B8DCFF.toInt()),
+                    floatArrayOf(0f, 0.5f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                val ins = rimP.strokeWidth * 0.5f
+                rimRect.set(ins, ins, w - ins, h - ins)
+                if (topOnly) {
+                    rimPath.reset()
+                    rimPath.addRoundRect(rimRect, floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f), Path.Direction.CW)
+                }
+            }
+        }
+
+        override fun draw(c: Canvas) {
+            val w = bounds.width().toFloat()
+            val h = bounds.height().toFloat()
+            if (w <= 0f || h <= 0f) return
+            if (bounds.width() != lastW || bounds.height() != lastH) {
+                lastW = bounds.width()
+                lastH = bounds.height()
+                rebuild(w, h)
+            }
+            c.save()
+            c.translate(bounds.left.toFloat(), bounds.top.toFloat())
+            if (radius > 0f) c.clipPath(clipPath)
+
+            // Crystalline frost in top-right (and bottom-left on cards, or top-left on sheets)
+            if (frostAlpha > 0.01f) {
+                val frost = FrostAtlas.corner(resources.displayMetrics.density)
+                bmpP.alpha = a1
+                c.drawBitmap(frost, null, dst1, bmpP)
+
+                if (topOnly) {
+                    c.save()
+                    c.scale(-1f, 1f, w * 0.5f, 0f)
+                    bmpP.alpha = a2
+                    c.drawBitmap(frost, null, dst1, bmpP)
+                    c.restore()
+                } else {
+                    c.save()
+                    c.translate(0f, h)
+                    c.scale(-1f, -1f)
+                    bmpP.alpha = a2
+                    c.drawBitmap(frost, null, dst2, bmpP)
+                    c.restore()
+                }
+            }
+
+            // Subtle frosted-glass rim
+            if (drawRim) {
+                if (topOnly) c.drawPath(rimPath, rimP)
+                else c.drawRoundRect(rimRect, radius, radius, rimP)
+            }
+            c.restore()
+        }
+
+        override fun setAlpha(a: Int) {}
+        override fun setColorFilter(cf: ColorFilter?) {}
+
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    // Antigravity-style protruding organic snow cap resting on the top edge of a card (precomputed, 0 alloc onDraw)
+    private inner class SnowCapView(
+        private val seed: Int,
+        private val insetDp: Int = 9,
+        private val maxHDp: Float = 5.2f
+    ) : View(this@MainActivity) {
+        private val drift = SnowDriftCache()
+
+        init {
+            isClickable = false
+            isFocusable = false
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w <= 0 || h <= 0) return
+            val d = resources.displayMetrics.density
+            val ins = insetDp * d
+            val mh = Math.min(maxHDp * d, h - 2.2f * d)
+            drift.build(ins, w - ins, h - 1.8f * d, mh, 15f * d, seed, d, dip = 1.2f * d, withShadow = true, bodyAlpha = 250)
+        }
+
+        override fun onDraw(c: Canvas) = drift.draw(c)
+    }
+
+    // Full-width layered Antigravity-style snow drift crowning the bottom navigation bar (precomputed, 0 alloc onDraw)
+    private inner class NavSnowDriftView : View(this@MainActivity) {
+        private val barFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF0B0E15.toInt() }
+        private val backFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x569AC0E6 }
+        private val backP = Path()
+        private val drift = SnowDriftCache()
+        private var barTop = 0f
+
+        init {
+            isClickable = false
+            isFocusable = false
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w <= 0 || h <= 0) return
+            val d = resources.displayMetrics.density
+            val wf = w.toFloat()
+            val baseY = h - 2.2f * d
+            barTop = baseY - 0.5f * d
+
+            val steps = Math.max(22, (wf / (2.8f * d)).toInt().coerceAtMost(140))
+            backP.reset()
+            backP.moveTo(0f, baseY + d)
+            for (i in 0..steps) {
+                val u = i.toFloat() / steps
+                val wave = 0.52f +
+                        0.26f * Math.sin((u * 3.1f * Math.PI + 1.7f).toDouble()).toFloat() +
+                        0.15f * Math.sin((u * 7.4f * Math.PI + 0.4f).toDouble()).toFloat()
+                backP.lineTo(u * wf, baseY - (6.8f * d) * wave.coerceIn(0.3f, 1f))
+            }
+            backP.lineTo(wf, baseY + d)
+            backP.close()
+
+            drift.build(0f, wf, baseY, 7.2f * d, 6f * d, 25, d, dip = 1.6f * d, withShadow = true, bodyAlpha = 255)
+        }
+
+        override fun onDraw(c: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            c.drawRect(0f, barTop, w, h, barFill)
+            c.drawPath(backP, backFill)
+            drift.draw(c)
+        }
+    }
+
+    // Static dark winter night sky gradient for the root frame (drawn only when needed, 0 per-frame overdraw)
+    private inner class WinterSkyDrawable : Drawable() {
+        private val bgP = Paint().apply { color = BG }
+        private val skyP = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var skyH = 0f
+        private var lastH = -1
+
+        override fun draw(c: Canvas) {
+            val w = bounds.width().toFloat()
+            val h = bounds.height().toFloat()
+            if (w <= 0f || h <= 0f) return
+            if (bounds.height() != lastH) {
+                lastH = bounds.height()
+                skyH = Math.min(h, 270f * resources.displayMetrics.density)
+                skyP.shader = LinearGradient(
+                    0f, 0f, 0f, skyH,
+                    intArrayOf(0xFF0E1728.toInt(), 0xFF090E18.toInt(), 0x00070708),
+                    floatArrayOf(0f, 0.46f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            c.drawRect(bounds, bgP)
+            c.drawRect(bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), bounds.top + skyH, skyP)
+        }
+
+        override fun setAlpha(a: Int) {}
+        override fun setColorFilter(cf: ColorFilter?) {}
+
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun getOpacity(): Int = PixelFormat.OPAQUE
+    }
+
+    // Lightweight multi-layer gently drifting snowfall (capped at 60fps on 120Hz screens, 0 CPU when paused or off)
+    private inner class WinterSnowView(private val fg: Boolean) : View(this@MainActivity) {
+        private val count = if (fg) 9 else 42
+        private val x = FloatArray(count)
+        private val y = FloatArray(count)
+        private val r = FloatArray(count)
+        private val vy = FloatArray(count)
+        private val swayAmp = FloatArray(count)
+        private val swaySpd = FloatArray(count)
+        private val phase = FloatArray(count)
+        private val baseA = FloatArray(count)
+        private val layer = IntArray(count) // 0 = far, 1 = mid, 2 = near soft halo
+
+        private val starCount = if (fg) 0 else 16
+        private val sx = FloatArray(starCount)
+        private val sy = FloatArray(starCount)
+        private val sr = FloatArray(starCount)
+        private val sp = FloatArray(starCount)
+        private val ss = FloatArray(starCount)
+
+        private val flakeP = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val haloP = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var inited = false
+        private var running = false
+        private var lastMs = 0L
+        private var elapsed = 0f
+
+        init {
+            isClickable = false
+            isFocusable = false
+            visibility = View.GONE
+        }
+
+        private fun seedParticles(w: Int, h: Int) {
+            val d = resources.displayMetrics.density
+            val rnd = java.util.Random(if (fg) 9901L else 202612L)
+            for (i in 0 until count) {
+                val lv = if (fg) 2 else when {
+                    i < 18 -> 0
+                    i < 34 -> 1
+                    else -> 2
+                }
+                layer[i] = lv
+                x[i] = rnd.nextFloat() * w
+                y[i] = rnd.nextFloat() * h
+                when (lv) {
+                    0 -> {
+                        r[i] = (0.65f + rnd.nextFloat() * 0.55f) * d
+                        vy[i] = (12f + rnd.nextFloat() * 11f) * d
+                        swayAmp[i] = (5f + rnd.nextFloat() * 8f) * d
+                        swaySpd[i] = 0.5f + rnd.nextFloat() * 0.6f
+                        baseA[i] = 0.24f + rnd.nextFloat() * 0.34f
+                    }
+                    1 -> {
+                        r[i] = (1.15f + rnd.nextFloat() * 0.85f) * d
+                        vy[i] = (21f + rnd.nextFloat() * 16f) * d
+                        swayAmp[i] = (10f + rnd.nextFloat() * 14f) * d
+                        swaySpd[i] = 0.7f + rnd.nextFloat() * 0.7f
+                        baseA[i] = 0.42f + rnd.nextFloat() * 0.36f
+                    }
+                    else -> {
+                        r[i] = (if (fg) 1.5f + rnd.nextFloat() * 1.1f else 1.9f + rnd.nextFloat() * 1.0f) * d
+                        vy[i] = (if (fg) 30f + rnd.nextFloat() * 18f else 28f + rnd.nextFloat() * 16f) * d
+                        swayAmp[i] = (14f + rnd.nextFloat() * 18f) * d
+                        swaySpd[i] = 0.8f + rnd.nextFloat() * 0.65f
+                        baseA[i] = if (fg) 0.16f + rnd.nextFloat() * 0.16f else 0.54f + rnd.nextFloat() * 0.30f
+                    }
+                }
+                phase[i] = rnd.nextFloat() * 6.283f
+            }
+            for (i in 0 until starCount) {
+                sx[i] = rnd.nextFloat() * w
+                sy[i] = rnd.nextFloat() * Math.min(h * 0.36f, 270f * d)
+                sr[i] = (0.6f + rnd.nextFloat() * 0.85f) * d
+                sp[i] = rnd.nextFloat() * 6.283f
+                ss[i] = 0.7f + rnd.nextFloat() * 1.3f
+            }
+            inited = true
+        }
+
+        private val ticker = object : Runnable {
+            override fun run() {
+                if (!running) return
+                val now = SystemClock.uptimeMillis()
+                val diff = now - lastMs
+                // Cap snowfall redraws to ~60fps so 120Hz panels don't burn double GPU/battery
+                if (diff < 15L) {
+                    postOnAnimation(this)
+                    return
+                }
+                val dt = (diff / 1000f).coerceIn(0.001f, 0.05f)
+                lastMs = now
+                elapsed += dt
+                val w = width.toFloat()
+                val h = height.toFloat()
+                if (inited && w > 0f && h > 0f) {
+                    for (i in 0 until count) {
+                        y[i] += vy[i] * dt
+                        if (y[i] > h + r[i] * 3f) {
+                            y[i] = -r[i] * 3f
+                            x[i] = ((x[i] + w * 0.37f + i * 29f) % w + w) % w
+                        }
+                    }
+                }
+                invalidate()
+                postOnAnimation(this)
+            }
+        }
+
+        fun setActive(on: Boolean) {
+            if (on) {
+                visibility = View.VISIBLE
+                if (!running) {
+                    running = true
+                    lastMs = SystemClock.uptimeMillis()
+                    postOnAnimation(ticker)
+                }
+            } else {
+                running = false
+                removeCallbacks(ticker)
+                visibility = View.GONE
+            }
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w > 0 && h > 0) seedParticles(w, h)
+        }
+
+        override fun onDetachedFromWindow() {
+            super.onDetachedFromWindow()
+            running = false
+            removeCallbacks(ticker)
+        }
+
+        override fun onDraw(c: Canvas) {
+            if (!inited) return
+            val w = width.toFloat()
+            if (!fg) {
+                for (i in 0 until starCount) {
+                    val tw = 0.30f + 0.70f * (0.5f + 0.5f * Math.sin((elapsed * ss[i] + sp[i]).toDouble()).toFloat())
+                    val a = (tw * 155f).toInt().coerceIn(20, 175)
+                    flakeP.color = (a shl 24) or if (i % 3 == 0) 0xCFE6FF else 0xFFFFFF
+                    c.drawCircle(sx[i], sy[i], sr[i], flakeP)
+                }
+            }
+            for (i in 0 until count) {
+                val dx = Math.sin((elapsed * swaySpd[i] + phase[i]).toDouble()).toFloat() * swayAmp[i]
+                var px = x[i] + dx
+                if (px < -r[i] * 3f) px += w + r[i] * 6f
+                else if (px > w + r[i] * 3f) px -= w + r[i] * 6f
+                val py = y[i]
+                val tw = if (layer[i] == 0) 0.65f + 0.35f * Math.sin((elapsed * 1.9f + phase[i]).toDouble()).toFloat() else 1f
+                val a = (baseA[i] * tw * 255f).toInt().coerceIn(14, 240)
+                if (layer[i] == 2) {
+                    haloP.color = ((a * 0.24f).toInt() shl 24) or 0xC8E4FF
+                    c.drawCircle(px, py, r[i] * 2.35f, haloP)
+                }
+                flakeP.color = (a shl 24) or if (layer[i] == 0) 0xD2E8FF else 0xF4FAFF
+                c.drawCircle(px, py, r[i], flakeP)
+            }
+        }
+    }
+
+    // Minimalist vector 6-point ice crystal icon (precomputed path, 0 trig per draw, API 26+)
+    private fun snowflakeIcon(tint: Int = 0xFFB8DCFF.toInt()): View = object : View(this@MainActivity) {
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = tint
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val path = Path()
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            path.reset()
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            val rad = Math.min(cx, cy) * 0.84f
+            p.strokeWidth = Math.max(1f, rad * 0.19f)
+            for (i in 0 until 6) {
+                val a = Math.toRadians(i * 60.0 - 90.0)
+                val cos = Math.cos(a).toFloat()
+                val sin = Math.sin(a).toFloat()
+                path.moveTo(cx, cy)
+                path.lineTo(cx + cos * rad, cy + sin * rad)
+                val bx = cx + cos * rad * 0.58f
+                val by = cy + sin * rad * 0.58f
+                val bl = rad * 0.30f
+                for (sign in intArrayOf(-1, 1)) {
+                    val ba = a + sign * Math.toRadians(52.0)
+                    path.moveTo(bx, by)
+                    path.lineTo(bx + Math.cos(ba).toFloat() * bl, by + Math.sin(ba).toFloat() * bl)
+                }
+            }
+        }
+
+        override fun onDraw(c: Canvas) = c.drawPath(path, p)
+    }
+
+    private fun isWinterSeason(): Boolean {
+        val c = Calendar.getInstance()
+        val m = c.get(Calendar.MONTH)
+        val d = c.get(Calendar.DAY_OF_MONTH)
+        return (m == Calendar.DECEMBER && d >= 15) || (m == Calendar.JANUARY && d <= 15)
+    }
+
+    private fun isWinter(): Boolean = when (winterMode) {
+        1 -> true
+        2 -> false
+        else -> isWinterSeason()
+    }
+
+    private fun wCard(): Int = if (isWinter()) 0xFF131720.toInt() else CARD
+    private fun wFolder(): Int = if (isWinter()) 0xFF171C26.toInt() else 0xFF1A1A1E.toInt()
+    private fun wTxCard(): Int = if (isWinter()) 0xFF12151E.toInt() else CARD
+    private fun wNavBg(): Int = if (isWinter()) 0xFF0B0E15.toInt() else BG
+    private fun wGhost(): Int = if (isWinter()) 0xFF2D3C4E.toInt() else GHOST
+
+    private var winterSky: WinterSkyDrawable? = null
+
+    private fun updateWinterChrome() {
+        val on = isWinter()
+        frame?.let { f ->
+            if (on) {
+                val sky = winterSky ?: WinterSkyDrawable().also { winterSky = it }
+                if (f.background !== sky) f.background = sky
+            } else {
+                f.setBackgroundColor(BG)
+            }
+        }
+        snowBack?.setActive(on)
+        snowFront?.setActive(on)
+        fabBg?.setStroke(dp(4), wNavBg())
+    }
+
+    private fun withWinterOverlay(
+        base: Drawable, frostAlpha: Float = 0.85f, drawRim: Boolean = true
+    ): Drawable {
+        if (!isWinter()) return base
+        return LayerDrawable(arrayOf(base, WinterOverlayDrawable(dp(18).toFloat(), false, frostAlpha, drawRim)))
+    }
+
+    private fun sheetBg(): Drawable {
+        val rad = dp(22).toFloat()
+        val base = GradientDrawable().apply {
+            setColor(wCard())
+            cornerRadii = floatArrayOf(rad, rad, rad, rad, 0f, 0f, 0f, 0f)
+        }
+        if (!isWinter()) return base
+        return LayerDrawable(
+            arrayOf(base, WinterOverlayDrawable(rad, topOnly = true, frostAlpha = 0.84f, drawRim = true))
+        )
+    }
+
     private val BG = 0xFF070708.toInt()
     private val CARD = 0xFF131315.toInt()
     private val KEY = 0xFF1D1D20.toInt()
@@ -267,6 +942,7 @@ class MainActivity : Activity() {
     private var autoClose = false
     private var vibrate = true     // Vibration setting (Edit mode)
     private var lang = "tr"        // "tr" or "en", Turkish is the default
+    private var winterMode = 0     // 0 = Auto (Dec 15 - Jan 15), 1 = On, 2 = Off
 
     private fun loc(): Locale = if (lang == "tr") Locale.forLanguageTag("tr-TR") else Locale.US
 
@@ -426,6 +1102,11 @@ class MainActivity : Activity() {
         "Can't be the active account" to "Aktif hesap olamaz",
         "Sent" to "Giden",
         "Received" to "Gelen",
+        "Winter theme" to "Kış teması",
+        "Auto Dec 15 – Jan 15" to "15 Ara – 15 Oca arası otomatik",
+        "Auto" to "Oto",
+        "On" to "Açık",
+        "Off" to "Kapalı",
 
     )
 
@@ -435,6 +1116,8 @@ class MainActivity : Activity() {
     private var navAnim = false    // play the nav pill fade-in on the next render
     private var newTxId: String? = null // newest history row fades in once
     private var frame: FrameLayout? = null
+    private var snowBack: WinterSnowView? = null
+    private var snowFront: WinterSnowView? = null
     private var sheet: View? = null
     private lateinit var file: File
     private lateinit var fontReg: Typeface
@@ -487,6 +1170,13 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         picking = false   // onRestart (if any) has already run; the picker is closed now
+        updateWinterChrome()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        snowBack?.setActive(false)
+        snowFront?.setActive(false)
     }
 
     @Suppress("DEPRECATION")
@@ -692,7 +1382,8 @@ class MainActivity : Activity() {
             o.optBoolean("ac", false),
             o.optBoolean("vib", true),
             o.optString("lang", "tr").let { if (it == "en") "en" else "tr" },
-            cl
+            cl,
+            o.optInt("wm", 0).coerceIn(0, 2)
         )
     }
 
@@ -704,6 +1395,7 @@ class MainActivity : Activity() {
         autoClose = c.autoClose
         vibrate = c.vibrate
         lang = c.lang
+        winterMode = c.winterMode
         cats.clear(); cats.addAll(c.cats)
     }
 
@@ -724,7 +1416,7 @@ class MainActivity : Activity() {
             )
         }
         return JSONObject().put("accs", a).put("tpls", t).put("active", active)
-            .put("nid", nid).put("ac", autoClose).put("vib", vibrate).put("lang", lang).put("cv", 1).put("cats", catsJson())
+            .put("nid", nid).put("ac", autoClose).put("vib", vibrate).put("lang", lang).put("wm", winterMode).put("cv", 1).put("cats", catsJson())
     }
 
     @SuppressLint("ApplySharedPref")
@@ -1209,7 +1901,8 @@ class MainActivity : Activity() {
 
     private fun glass(): Drawable = RippleDrawable(
         ColorStateList.valueOf(0x26FFFFFF),
-        SmoothDrawable(0xFF1B1B1E.toInt(), 0xFF111113.toInt(), dp(18).toFloat()),
+        if (isWinter()) SmoothDrawable(0xFF1C222F.toInt(), 0xFF11151E.toInt(), dp(18).toFloat())
+        else SmoothDrawable(0xFF1B1B1E.toInt(), 0xFF111113.toInt(), dp(18).toFloat()),
         box(WHITE)
     )
 
@@ -1286,13 +1979,13 @@ class MainActivity : Activity() {
     // Press feedback: view shrinks slightly while the finger is down, eases back on release/cancel.
     // Returns false so clicks, long clicks and scrolling keep working exactly as before.
     @SuppressLint("ClickableViewAccessibility")
-    private fun pressFx(v: View, to: Float = 0.97f) {
-        v.setOnTouchListener { view, e ->
+    private fun pressFx(v: View, to: Float = 0.97f, target: View = v) {
+        v.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN ->
-                    view.animate().scaleX(to).scaleY(to).setDuration(DOWN_DUR).setInterpolator(ease).start()
+                    target.animate().scaleX(to).scaleY(to).setDuration(DOWN_DUR).setInterpolator(ease).start()
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                    view.animate().scaleX(1f).scaleY(1f).setDuration(DUR).setInterpolator(ease).start()
+                    target.animate().scaleX(1f).scaleY(1f).setDuration(DUR).setInterpolator(ease).start()
             }
             false
         }
@@ -1515,7 +2208,7 @@ class MainActivity : Activity() {
         val f = frame ?: return
         val t = tv(msg, 14f, TEXT, true).apply {
             setPadding(dp(18), dp(12), dp(18), dp(12))
-            background = box(KEY, BORDER)
+            background = withWinterOverlay(box(if (isWinter()) 0xFF1A2130.toInt() else KEY, BORDER), frostAlpha = 0.45f, drawRim = true)
             alpha = 0f
             translationY = dp(10).toFloat()
         }
@@ -1585,9 +2278,14 @@ class MainActivity : Activity() {
     // the frame, scroll area and nav slot are built once and stay on screen
     private fun buildFrame() {
         val f = FrameLayout(this).apply { setBackgroundColor(BG) }
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val sb = WinterSnowView(false)
+        f.addView(sb, FrameLayout.LayoutParams(MATCH, MATCH))
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+        }
         val s = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
-        val nav = FrameLayout(this)
+        val nav = FrameLayout(this).apply { clipChildren = false }
         col.addView(s, lp(MATCH, 0, 1f))
         col.addView(nav, lp(MATCH, WRAP))
         f.addView(col, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -1595,6 +2293,11 @@ class MainActivity : Activity() {
         navHost = nav
         frame = f
         buildFab(f, nav)
+        val sf = WinterSnowView(true)
+        f.addView(sf, FrameLayout.LayoutParams(MATCH, MATCH))
+        snowBack = sb
+        snowFront = sf
+        updateWinterChrome()
         setContentView(f)
     }
 
@@ -1654,11 +2357,28 @@ class MainActivity : Activity() {
     private fun buildNav(): View {
         val animate = navAnim
         navAnim = false
-        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        wrap.addView(View(this).apply { setBackgroundColor(BORDER) }, lp(MATCH, dp(1)))
+        val win = isWinter()
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+        }
+        if (win) {
+            wrap.addView(NavSnowDriftView(), lp(MATCH, dp(11)))
+        } else {
+            wrap.addView(View(this).apply { setBackgroundColor(BORDER) }, lp(MATCH, dp(1)))
+        }
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(BG)
+            if (win) {
+                background = LayerDrawable(
+                    arrayOf(
+                        GradientDrawable().apply { setColor(wNavBg()) },
+                        WinterOverlayDrawable(0f, topOnly = false, frostAlpha = 0.50f, drawRim = false)
+                    )
+                )
+            } else {
+                setBackgroundColor(BG)
+            }
         }
         fun item(idx: Int, icon: Int, label: String) {
             val sel = tab == idx
@@ -1766,7 +2486,17 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(8), 0, dp(8))
         }
-        col.addView(tv("Total Balance", 15f, SUB))
+        if (isWinter()) {
+            val lr = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            lr.addView(tv("Total Balance", 15f, SUB))
+            lr.addView(snowflakeIcon(0xCCBEE0FF.toInt()), lp(dp(12), dp(12)).apply { setMargins(dp(6), dp(1), 0, 0) })
+            col.addView(lr)
+        } else {
+            col.addView(tv("Total Balance", 15f, SUB))
+        }
         val balTv = tv(fmt(total), 46f, if (total < 0) DANGER else TEXT, true).apply { letterSpacing = -0.03f }
         fitText(balTv, 46f, 22f, screenW() - dp(36) - (if (edit) dp(68) else dp(44)) - dp(8))
         col.addView(balTv)
@@ -1923,21 +2653,34 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(10), dp(14), dp(10))
-            background = tap(CARD, BORDER)
+            background = withWinterOverlay(tap(wCard(), BORDER), frostAlpha = 0.94f, drawRim = true)
             setOnClickListener { openAccountPicker() }
         }
-        pressFx(ac, 0.98f)
         val acl = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         acl.addView(tv("Active account", 11f, SUB))
         acl.addView(tv(cur.name, 15f, TEXT, true, user = true))
         ac.addView(acl, lp(0, WRAP, 1f))
         ac.addView(tv(fmt(curBal), 15f, if (curBal < 0) DANGER else TEXT, true))
         ac.addView(tv("  ›", 18f, SUB))
-        root.addView(ac, lp(MATCH, WRAP).apply { setMargins(0, dp(14), 0, 0) })
+        if (isWinter()) {
+            // Antigravity-style sculpted snow drift sitting right on top of the Active Account box
+            val acHost = FrameLayout(this).apply { clipChildren = false }
+            acHost.addView(ac, FrameLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(5) })
+            acHost.addView(SnowCapView(11, insetDp = 9, maxHDp = 5.4f), FrameLayout.LayoutParams(MATCH, dp(9), Gravity.TOP))
+            pressFx(ac, 0.98f, acHost)
+            root.addView(acHost, lp(MATCH, WRAP).apply { setMargins(0, dp(10), 0, 0) })
+        } else {
+            pressFx(ac, 0.98f)
+            root.addView(ac, lp(MATCH, WRAP).apply { setMargins(0, dp(14), 0, 0) })
+        }
 
         // templates
         root.addView(section("Templates"))
-        val grid = GridLayout(this).apply { columnCount = 2 }
+        val grid = GridLayout(this).apply {
+            columnCount = 2
+            clipChildren = false
+            clipToPadding = false
+        }
         fun cell(v: View) {
             val p = GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f))
             p.width = 0
@@ -1954,11 +2697,18 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 setPadding(dp(8), dp(36), dp(8), dp(36))
-                background = when {
+                val baseBg = when {
                     bmp != null -> imgBg(bmp)
                     t.color != 0 -> fancy(t.color)
                     else -> glass()
                 }
+                val fAlpha = when {
+                    light -> 0.40f
+                    bmp != null -> 0.56f
+                    t.color != 0 -> 0.64f
+                    else -> 0.88f
+                }
+                background = withWinterOverlay(baseBg, frostAlpha = fAlpha, drawRim = true)
                 if (bmp != null) {
                     clipToOutline = true
                     outlineProvider = roundOutline
@@ -1982,10 +2732,12 @@ class MainActivity : Activity() {
                 }
             }
             // edit mode: the card sits inside a holder; the holder wobbles, drags and carries the red cross
+            val win = isWinter()
             val item: View = if (edit) {
                 c.isClickable = false
-                val h = FrameLayout(this)
-                h.addView(c, FrameLayout.LayoutParams(MATCH, WRAP))
+                val h = FrameLayout(this).apply { clipChildren = false }
+                h.addView(c, FrameLayout.LayoutParams(MATCH, WRAP).apply { if (win) topMargin = dp(3) })
+                if (win) h.addView(SnowCapView(idx * 17 + 5, insetDp = 10, maxHDp = 4.2f), FrameLayout.LayoutParams(MATCH, dp(7), Gravity.TOP))
                 var removing = false
                 val twoTap = tplTxCount(t) > 0
                 h.addView(
@@ -2009,6 +2761,19 @@ class MainActivity : Activity() {
                     saveCfg()
                 }
                 jiggle(h, 1.4f)
+                h
+            } else if (win) {
+                val h = FrameLayout(this).apply { clipChildren = false }
+                h.addView(c, FrameLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(3) })
+                h.addView(SnowCapView(idx * 17 + 5, insetDp = 10, maxHDp = 4.2f), FrameLayout.LayoutParams(MATCH, dp(7), Gravity.TOP))
+                cards.add(h)
+                pressFx(c, 0.96f, h)
+                c.isHapticFeedbackEnabled = false
+                c.setOnLongClickListener {
+                    buzz()
+                    openTplEditor(idx)
+                    true
+                }
                 h
             } else {
                 cards.add(c)
@@ -2052,7 +2817,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             if (odd) setPadding(dp(8), dp(36), dp(8), dp(36))
             else setPadding(dp(8), dp(11), dp(8), dp(11))
-            background = tap(BG, GHOST)
+            background = tap(if (isWinter()) 0x660B0E15 else BG, wGhost())
             setOnClickListener { openTplEditor(-1) }
         }
         pressFx(add, if (odd) 0.96f else 0.98f)
@@ -2076,7 +2841,7 @@ class MainActivity : Activity() {
             )
         }
         ap.width = 0
-        ap.setMargins(dp(4), dp(4), dp(4), dp(4))
+        ap.setMargins(dp(4), dp(if (odd && isWinter()) 7 else 4), dp(4), dp(4))
         grid.addView(add, ap)
         root.addView(grid)
 
@@ -2123,7 +2888,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(15), dp(11), dp(13), dp(11))
-            background = tap(0xFF1A1A1E.toInt(), BORDER)
+            background = withWinterOverlay(tap(wFolder(), BORDER), frostAlpha = 0.44f, drawRim = true)
             setOnClickListener { onClick() }
         }
         val l = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -2199,7 +2964,7 @@ class MainActivity : Activity() {
         val revealF = revealW.toFloat()
 
         val holder = FrameLayout(this).apply {
-            background = txBox(CARD)
+            background = txBox(wTxCard())
             clipToOutline = true
             outlineProvider = txOutline
         }
@@ -2210,7 +2975,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(padH, padV, padH, padV)
-            background = txBox(CARD)
+            background = txBox(wTxCard())
         }
 
         val xfer = tx.to >= 0
@@ -2704,11 +3469,19 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = minH
             setPadding(dp(16), dp(vp), dp(16), dp(vp))
-            background = when {
+            val plainFill = if (plain == CARD) wCard() else plain
+            val baseBg = when {
                 bmp != null -> imgBg(bmp, if (sel) ACCENT else 0)
                 a.color != 0 -> fancy(a.color, if (sel) ACCENT else 0)
-                else -> tap(plain, if (sel) ACCENT else BORDER)
+                else -> tap(plainFill, if (sel) ACCENT else BORDER)
             }
+            val fAlpha = when {
+                lk.light -> 0.36f
+                bmp != null -> 0.50f
+                a.color != 0 -> 0.58f
+                else -> 0.78f
+            }
+            background = withWinterOverlay(baseBg, frostAlpha = fAlpha, drawRim = !sel)
             if (bmp != null) {
                 clipToOutline = true
                 outlineProvider = roundOutline
@@ -2763,6 +3536,19 @@ class MainActivity : Activity() {
                     dragSort(h, idx, rows, 0.6f) { f, to -> moveAcc(group, f, to) }
                     jiggle(h, 0.6f)
                     h
+                } else if (isWinter() && a.id == active) {
+                    val h = FrameLayout(this).apply { clipChildren = false }
+                    h.addView(r, FrameLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(4) })
+                    h.addView(SnowCapView(a.id * 13 + 3, insetDp = 9, maxHDp = 4.8f), FrameLayout.LayoutParams(MATCH, dp(8), Gravity.TOP))
+                    rows.add(h)
+                    pressFx(r, 0.98f, h)
+                    r.isHapticFeedbackEnabled = false
+                    r.setOnLongClickListener {
+                        buzz()
+                        openAccEditor(a)
+                        true
+                    }
+                    h
                 } else {
                     rows.add(r)
                     pressFx(r, 0.98f)
@@ -2784,7 +3570,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 if (!slim) minimumHeight = dp(52)
                 setPadding(dp(16), dp(if (slim) 11 else 12), dp(16), dp(if (slim) 11 else 12))
-                background = tap(BG, GHOST)
+                background = tap(if (isWinter()) 0x660B0E15 else BG, wGhost())
                 setOnClickListener { onClick() }
             }
             pressFx(b, 0.98f)
@@ -2851,7 +3637,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(64)
             setPadding(dp(16), dp(12), dp(14), dp(12))
-            background = tap(CARD, line)
+            background = withWinterOverlay(tap(wCard(), line), frostAlpha = 0.42f, drawRim = (line == BORDER))
             setOnClickListener { onClick() }
         }
         val l = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -2895,8 +3681,10 @@ class MainActivity : Activity() {
         autoClose = false
         vibrate = true
         lang = "tr"
+        winterMode = 0
         defaults()
         saveCfg(true)
+        updateWinterChrome()
         fold.clear()
         shown.clear()
         lastTapIdx = -1
@@ -2916,7 +3704,17 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(8), 0, dp(8))
         }
-        col.addView(tv("Wallet Fast", 15f, SUB))
+        if (isWinter()) {
+            val lr = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            lr.addView(tv("Wallet Fast", 15f, SUB))
+            lr.addView(snowflakeIcon(0xCCBEE0FF.toInt()), lp(dp(12), dp(12)).apply { setMargins(dp(6), dp(1), 0, 0) })
+            col.addView(lr)
+        } else {
+            col.addView(tv("Wallet Fast", 15f, SUB))
+        }
         val setTv = tv("Settings", 46f, TEXT, true).apply { letterSpacing = -0.03f }
         fitText(setTv, 46f, 26f, screenW() - dp(36) - dp(44) - dp(8))
         col.addView(setTv)
@@ -2943,7 +3741,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(16), dp(14), dp(16), dp(14))
-                background = box(CARD, BORDER)
+                background = withWinterOverlay(box(wCard(), BORDER), frostAlpha = 0.34f, drawRim = true)
             }
             row.addView(tv(label, 14f, TEXT), lp(0, WRAP, 1f))
             row.addView(toggle(on, change), lp(dp(50), dp(28)))
@@ -2956,7 +3754,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(10), dp(12), dp(10))
-            background = box(CARD, BORDER)
+            background = withWinterOverlay(box(wCard(), BORDER), frostAlpha = 0.34f, drawRim = true)
         }
         langRow.addView(tv("Language", 14f, TEXT), lp(0, WRAP, 1f))
         val langSeg = LinearLayout(this).apply {
@@ -2986,6 +3784,53 @@ class MainActivity : Activity() {
         langOpt("en", "English")
         langRow.addView(langSeg)
         root.addView(langRow, lp(MATCH, WRAP).apply { setMargins(0, dp(8), 0, 0) })
+
+        // winter / Christmas theme: Auto (Dec 15 - Jan 15) / On / Off
+        val winRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(10), dp(12), dp(10))
+            background = withWinterOverlay(box(wCard(), BORDER), frostAlpha = 0.40f, drawRim = true)
+        }
+        val winCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val winTitle = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        winTitle.addView(snowflakeIcon(if (isWinter()) 0xFF9ED4FF.toInt() else SUB), lp(dp(13), dp(13)).apply { setMargins(0, 0, dp(6), 0) })
+        winTitle.addView(tv("Winter theme", 14f, TEXT))
+        winCol.addView(winTitle)
+        winCol.addView(tv("Auto Dec 15 – Jan 15", 11f, SUB).apply { setPadding(0, dp(2), dp(8), 0) })
+        winRow.addView(winCol, lp(0, WRAP, 1f))
+        val winSeg = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = box(BG)
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+        }
+        fun winOpt(mode: Int, label: String) {
+            val on = winterMode == mode
+            val o = tv(label, 12f, if (on) BG else SUB, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = if (on) box(ACCENT) else null
+                setOnClickListener {
+                    if (winterMode != mode) {
+                        winterMode = mode
+                        saveCfg()
+                        updateWinterChrome()
+                        shownKey = -1      // rebuild the bottom bar too
+                        render()
+                    }
+                }
+            }
+            pressFx(o, 0.96f)
+            winSeg.addView(o)
+        }
+        winOpt(0, "Auto")
+        winOpt(1, "On")
+        winOpt(2, "Off")
+        winRow.addView(winSeg)
+        root.addView(winRow, lp(MATCH, WRAP).apply { setMargins(0, dp(8), 0, 0) })
 
         root.addView(
             menuRow("Import & Export", "Back up or restore your data") { screen = 2; enter = 3; render() },
@@ -3023,7 +3868,7 @@ class MainActivity : Activity() {
                     gravity = Gravity.CENTER_VERTICAL
                     minimumHeight = dp(52)
                     setPadding(dp(16), dp(10), dp(16), dp(10))
-                    background = box(CARD)
+                    background = withWinterOverlay(box(wCard()), frostAlpha = 0.30f, drawRim = true)
                 }
                 r.addView(tv(cn(c), 15f, TEXT, true, true), lp(0, WRAP, 1f))
                 val h = FrameLayout(this)
@@ -3245,6 +4090,7 @@ class MainActivity : Activity() {
         }
         applyCfg(b.cfg)
         saveCfg(true)
+        updateWinterChrome()
         loadTx()
         // photos that nothing uses anymore
         val keep = HashSet<String>()
@@ -3279,7 +4125,7 @@ class MainActivity : Activity() {
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(ACCENT)
-            setStroke(dp(4), BG)   // dark ring: the button looks cut out of the bar
+            setStroke(dp(4), wNavBg())   // dark ring: the button looks cut out of the bar
         }
         val b = object : View(this@MainActivity) {
             private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -3397,7 +4243,7 @@ class MainActivity : Activity() {
         if (sheet != null) return
 
         val scrim = FrameLayout(this).apply {
-            setBackgroundColor(0xE6070708.toInt())
+            setBackgroundColor(if (isWinter()) 0xDE070B14.toInt() else 0xE6070708.toInt())
             alpha = 0f
             setOnClickListener { closeAddMenu() }
         }
@@ -3966,14 +4812,10 @@ class MainActivity : Activity() {
             setBackgroundColor(0xB3000000.toInt())
             setOnClickListener { closeSheet() }
         }
-        val rad = dp(22).toFloat()
         val sh = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(10), dp(18), dp(16))
-            background = GradientDrawable().apply {
-                setColor(CARD)
-                cornerRadii = floatArrayOf(rad, rad, rad, rad, 0f, 0f, 0f, 0f)
-            }
+            background = sheetBg()
             isClickable = true
             isFocusableInTouchMode = true
         }
@@ -4489,14 +5331,10 @@ class MainActivity : Activity() {
             setBackgroundColor(0xB3000000.toInt())
             setOnClickListener { closeSheet() }
         }
-        val rad = dp(22).toFloat()
         val sh = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(10), dp(18), dp(20))
-            background = GradientDrawable().apply {
-                setColor(CARD)
-                cornerRadii = floatArrayOf(rad, rad, rad, rad, 0f, 0f, 0f, 0f)
-            }
+            background = sheetBg()
             isClickable = true // taps on the sheet must not close the scrim
         }
 
@@ -4542,14 +5380,10 @@ class MainActivity : Activity() {
             setBackgroundColor(0xB3000000.toInt())
             setOnClickListener { closeSheet() }
         }
-        val rad = dp(22).toFloat()
         val sh = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(10), dp(18), dp(20))
-            background = GradientDrawable().apply {
-                setColor(CARD)
-                cornerRadii = floatArrayOf(rad, rad, rad, rad, 0f, 0f, 0f, 0f)
-            }
+            background = sheetBg()
             isClickable = true
         }
         sh.addView(
@@ -4800,14 +5634,10 @@ class MainActivity : Activity() {
             setBackgroundColor(0xB3000000.toInt())
             setOnClickListener { closeSheet() }
         }
-        val rad = dp(22).toFloat()
         val sh = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(10), dp(18), dp(16))
-            background = GradientDrawable().apply {
-                setColor(CARD)
-                cornerRadii = floatArrayOf(rad, rad, rad, rad, 0f, 0f, 0f, 0f)
-            }
+            background = sheetBg()
             isClickable = true
         }
         sh.addView(
@@ -4958,14 +5788,10 @@ class MainActivity : Activity() {
             setBackgroundColor(0xB3000000.toInt())
             setOnClickListener { closeOver() }
         }
-        val rad = dp(22).toFloat()
         val sh = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(10), dp(18), dp(20))
-            background = GradientDrawable().apply {
-                setColor(CARD)
-                cornerRadii = floatArrayOf(rad, rad, rad, rad, 0f, 0f, 0f, 0f)
-            }
+            background = sheetBg()
             isClickable = true
         }
         sh.addView(
@@ -5006,14 +5832,10 @@ class MainActivity : Activity() {
             setBackgroundColor(0xB3000000.toInt())
             setOnClickListener { closeOver() }
         }
-        val rad = dp(22).toFloat()
         val sh = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(10), dp(18), dp(20))
-            background = GradientDrawable().apply {
-                setColor(CARD)
-                cornerRadii = floatArrayOf(rad, rad, rad, rad, 0f, 0f, 0f, 0f)
-            }
+            background = sheetBg()
             isClickable = true
         }
         sh.addView(
@@ -5061,14 +5883,10 @@ class MainActivity : Activity() {
             setBackgroundColor(0xB3000000.toInt())
             setOnClickListener { closeOver() }
         }
-        val rad = dp(22).toFloat()
         val sh = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(10), dp(18), dp(20))
-            background = GradientDrawable().apply {
-                setColor(CARD)
-                cornerRadii = floatArrayOf(rad, rad, rad, rad, 0f, 0f, 0f, 0f)
-            }
+            background = sheetBg()
             isClickable = true
         }
         sh.addView(
@@ -5191,14 +6009,10 @@ class MainActivity : Activity() {
             setBackgroundColor(0xB3000000.toInt())
             setOnClickListener { closeSheet() }
         }
-        val rad = dp(22).toFloat()
         val sh = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(10), dp(18), dp(16))
-            background = GradientDrawable().apply {
-                setColor(CARD)
-                cornerRadii = floatArrayOf(rad, rad, rad, rad, 0f, 0f, 0f, 0f)
-            }
+            background = sheetBg()
             isClickable = true
             isFocusableInTouchMode = true
         }
