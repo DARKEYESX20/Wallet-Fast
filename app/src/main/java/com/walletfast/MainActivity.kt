@@ -106,7 +106,7 @@ class MainActivity : Activity() {
     private class Cfg(
         val accs: List<Acc>, val tpls: List<Tpl>, val active: Int,
         val nid: Int, val autoClose: Boolean, val vibrate: Boolean, val lang: String,
-        val cats: List<Cat>, val winterMode: Int = 0
+        val cats: List<Cat>, val winterMode: Int = 0, val migrated: Boolean = false
     )
 
     // a parsed backup file, checked and ready to be applied
@@ -1233,7 +1233,78 @@ class MainActivity : Activity() {
     private var cfgCorrupt = false // true when stored cfg couldn't be parsed: blocks all disk overwrites until restored/reset
     private var cfgRecovered = false // true once on startup if cfg was auto-repaired from cfg_bak
 
-    private fun loc(): Locale = if (lang == "tr") Locale.forLanguageTag("tr-TR") else Locale.US
+    private val LOC_TR = Locale.forLanguageTag("tr-TR")
+    private fun loc(): Locale = if (lang == "tr") LOC_TR else Locale.US
+
+    // O(1) lookup caches and memoized ledger/history state (invalidated on mutations)
+    private val accMap = HashMap<Int, Acc>()
+    private var accDirty = true
+    private val catNameCache = HashMap<String, String>()
+    private var catCacheLang = ""
+    private var catDirty = true
+    private var cachedBals: HashMap<Int, Double>? = null
+    private var balDirty = true
+    private class MonthGroup(val key: Int, val year: Int, val list: ArrayList<Tx>, val tot: Tot)
+    private var cachedMonths: LinkedHashMap<Int, MonthGroup>? = null
+    private var histDirty = true
+    private val calCache: Calendar = Calendar.getInstance()
+    private var fmtLang = ""
+    private var txDfCache: SimpleDateFormat? = null
+    private var monDfCache: SimpleDateFormat? = null
+
+    private fun invalidateAccs() {
+        accDirty = true
+        balDirty = true
+        histDirty = true
+    }
+
+    private fun invalidateCats() {
+        catDirty = true
+    }
+
+    private fun invalidateTx() {
+        balDirty = true
+        histDirty = true
+    }
+
+    private fun ensureAccMap() {
+        if (!accDirty) return
+        accMap.clear()
+        for (a in accs) accMap[a.id] = a
+        accDirty = false
+    }
+
+    private fun ensureDateFmts() {
+        if (fmtLang == lang && txDfCache != null && monDfCache != null) return
+        val l = loc()
+        txDfCache = SimpleDateFormat("d MMM, HH:mm", l)
+        monDfCache = SimpleDateFormat("MMMM yyyy", l)
+        fmtLang = lang
+    }
+
+    private fun txDateFmt(): SimpleDateFormat {
+        ensureDateFmts()
+        return txDfCache!!
+    }
+
+    private fun monthDateFmt(): SimpleDateFormat {
+        ensureDateFmts()
+        return monDfCache!!
+    }
+
+    private fun monthKeyOf(t: Long): Int {
+        calCache.timeInMillis = t
+        return calCache.get(Calendar.YEAR) * 12 + calCache.get(Calendar.MONTH)
+    }
+
+    // Fast raw-string extractor for simple ASCII JSON fields like "id"/"ref" before falling back to JSONObject
+    private fun jsonField(line: String, token: String): String? {
+        val i = line.indexOf(token)
+        if (i < 0) return null
+        val start = i + token.length
+        val end = line.indexOf('"', start)
+        return if (end > start) line.substring(start, end) else null
+    }
 
     // English text -> Turkish text. Anything not in this list is shown as it is.
     private val TR = mapOf(
@@ -1581,11 +1652,13 @@ class MainActivity : Activity() {
         active = 0
         tpls.add(Tpl(if (lang == "tr") "Otobüs" else "Bus", -10.0))
         tpls.add(Tpl(if (lang == "tr") "Yemekhane" else "Cafeteria", -50.0))
+        invalidateAccs()
+        invalidateCats()
     }
 
     private fun accOf(id: Int): Acc? {
-        for (a in accs) if (a.id == id) return a
-        return null
+        ensureAccMap()
+        return accMap[id]
     }
 
     private fun activeAcc(): Acc = accOf(active) ?: accs.firstOrNull { it.plain } ?: accs[0]
@@ -1610,14 +1683,20 @@ class MainActivity : Activity() {
             return
         }
         try {
-            applyCfg(parseCfg(JSONObject(rawCfg)))
+            val parsed = parseCfg(JSONObject(rawCfg))
+            applyCfg(parsed)
             cfgCorrupt = false
-            val norm = cfgJson().toString()
-            val ed = sp.edit()
-            var dirty = false
-            if (norm != rawCfg) { ed.putString("cfg", norm); dirty = true }
-            if (sp.getString("cfg_bak", null) != norm) { ed.putString("cfg_bak", norm); dirty = true }
-            if (dirty) ed.apply()
+            val bak = sp.getString("cfg_bak", null)
+            if (parsed.migrated) {
+                val norm = cfgJson().toString()
+                val ed = sp.edit()
+                var dirty = false
+                if (norm != rawCfg) { ed.putString("cfg", norm); dirty = true }
+                if (bak != norm) { ed.putString("cfg_bak", norm); dirty = true }
+                if (dirty) ed.apply()
+            } else if (bak != rawCfg) {
+                sp.edit().putString("cfg_bak", rawCfg).apply()
+            }
         } catch (e: Exception) {
             // Try automatic self-healing from the last known good backup snapshot first
             val bak = sp.getString("cfg_bak", null)
@@ -1644,11 +1723,13 @@ class MainActivity : Activity() {
 
     // reads the config JSON (also the "cfg" part of a backup); throws if it is not usable
     private fun parseCfg(o: JSONObject): Cfg {
+        var migrated = false
         val list = ArrayList<Acc>()
         val a = o.getJSONArray("accs")
         for (i in 0 until a.length()) {
             val x = a.getJSONObject(i)
             // old configs have no "id": the list position was the id back then
+            if (!x.has("id")) migrated = true
             list.add(
                 Acc(
                     x.optInt("id", i),
@@ -1672,6 +1753,7 @@ class MainActivity : Activity() {
         }
         // at least one normal account must exist (quick add and the active account need it)
         if (list.none { it.plain }) {
+            migrated = true
             val first = list.firstOrNull { !it.sav && !it.pas } ?: list.firstOrNull { !it.sav } ?: list[0]
             first.sav = false
             first.pas = false
@@ -1684,16 +1766,23 @@ class MainActivity : Activity() {
         for (i in 0 until t.length()) {
             val x = t.getJSONObject(i)
             val c = x.optInt("c", -1)
+            val validC = if (c in ids && c !in savIds) c else -1
+            if (validC != c) migrated = true
+            val rawTid = x.optString("tid", "")
+            val tid = if (rawTid.isEmpty()) {
+                migrated = true
+                UUID.randomUUID().toString().replace("-", "").substring(0, 10)
+            } else rawTid
             tl.add(
                 Tpl(
                     x.getString("l"),
                     x.getDouble("a"),
-                    if (c in ids && c !in savIds) c else -1,
+                    validC,
                     x.optInt("col", 0),
                     x.optString("img", "").ifEmpty { null },
                     x.optInt("ask", 0),
                     x.optString("cat", ""),
-                    x.optString("tid", "").ifEmpty { UUID.randomUUID().toString().replace("-", "").substring(0, 10) }
+                    tid
                 )
             )
         }
@@ -1704,27 +1793,39 @@ class MainActivity : Activity() {
                 try {
                     val x = ca.getJSONObject(i)
                     val cid = x.getString("id")
-                    if (cid.isEmpty() || cl.any { it.id == cid }) continue
+                    if (cid.isEmpty() || cl.any { it.id == cid }) { migrated = true; continue }
                     cl.add(Cat(cid, x.getString("n"), if (x.optInt("k", 1) == 0) 0 else 1))
                 } catch (e: Exception) {
+                    migrated = true
                 }
             }
         }
         // older files hold only the user's own categories: the built-in ones are added in front of them
-        if (o.optInt("cv", 0) < 1) cl.addAll(0, builtinCats())
+        if (o.optInt("cv", 0) < 1) {
+            migrated = true
+            cl.addAll(0, builtinCats())
+        }
         val known = HashSet<String>()
         for (c in cl) known.add(c.id)
-        for (tp in tl) if (tp.cat !in known) tp.cat = ""
-        var act = o.optInt("active", 0)
-        if (act !in ids || list.any { it.id == act && !it.plain }) act = (list.firstOrNull { it.plain } ?: list[0]).id
+        for (tp in tl) if (tp.cat.isNotEmpty() && tp.cat !in known) { tp.cat = ""; migrated = true }
+        val rawAct = o.optInt("active", 0)
+        var act = rawAct
+        if (act !in ids || list.any { it.id == act && !it.plain }) {
+            migrated = true
+            act = (list.firstOrNull { it.plain } ?: list[0]).id
+        }
+        val rawNid = o.optInt("nid", 0)
+        val effNid = Math.max(rawNid, top + 1)
+        if (effNid != rawNid) migrated = true
         return Cfg(
             list, tl, act,
-            Math.max(o.optInt("nid", 0), top + 1),
+            effNid,
             o.optBoolean("ac", false),
             o.optBoolean("vib", true),
             o.optString("lang", "tr").let { if (it == "en") "en" else "tr" },
             cl,
-            o.optInt("wm", 0).coerceIn(0, 2)
+            o.optInt("wm", 0).coerceIn(0, 2),
+            migrated
         )
     }
 
@@ -1738,6 +1839,8 @@ class MainActivity : Activity() {
         lang = c.lang
         winterMode = c.winterMode
         cats.clear(); cats.addAll(c.cats)
+        invalidateAccs()
+        invalidateCats()
     }
 
     private fun cfgJson(): JSONObject {
@@ -1828,6 +1931,7 @@ class MainActivity : Activity() {
         if (maxId >= nid) nid = maxId + 1
         txs.clear()
         for (x in m.values) if (accOf(x.acc) != null && (x.to < 0 || accOf(x.to) != null)) txs.add(x)
+        invalidateTx()
     }
 
     private fun append(o: JSONObject) {
@@ -1842,6 +1946,71 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun onTxAddedToCache(tx: Tx) {
+        if (!balDirty) {
+            cachedBals?.let { m ->
+                if (tx.to >= 0) {
+                    m[tx.acc]?.let { m[tx.acc] = rnd(accOf(tx.acc), it - tx.amt) }
+                    m[tx.to]?.let { m[tx.to] = rnd(accOf(tx.to), it + inAmt(tx)) }
+                } else {
+                    m[tx.acc]?.let { m[tx.acc] = rnd(accOf(tx.acc), it + tx.amt) }
+                }
+            }
+        }
+        if (!histDirty) {
+            val cm = cachedMonths
+            if (cm != null) {
+                val key = monthKeyOf(tx.t)
+                val mg = cm[key]
+                if (mg != null) {
+                    if (mg.list.isEmpty() || tx.t >= mg.list[0].t) {
+                        mg.list.add(0, tx)
+                    } else {
+                        var idx = 0
+                        while (idx < mg.list.size && mg.list[idx].t > tx.t) idx++
+                        mg.list.add(idx, tx)
+                    }
+                    if (tx.to < 0 && accOf(tx.acc)?.sav != true) {
+                        if (tx.amt < 0) mg.tot.exp = r2(mg.tot.exp - tx.amt)
+                        else mg.tot.inc = r2(mg.tot.inc + tx.amt)
+                    }
+                } else {
+                    histDirty = true
+                }
+            }
+        }
+    }
+
+    private fun onTxRemovedFromCache(tx: Tx) {
+        if (!balDirty) {
+            cachedBals?.let { m ->
+                if (tx.to >= 0) {
+                    m[tx.acc]?.let { m[tx.acc] = rnd(accOf(tx.acc), it + tx.amt) }
+                    m[tx.to]?.let { m[tx.to] = rnd(accOf(tx.to), it - inAmt(tx)) }
+                } else {
+                    m[tx.acc]?.let { m[tx.acc] = rnd(accOf(tx.acc), it - tx.amt) }
+                }
+            }
+        }
+        if (!histDirty) {
+            val cm = cachedMonths
+            if (cm != null) {
+                val key = monthKeyOf(tx.t)
+                val mg = cm[key]
+                if (mg != null && mg.list.remove(tx)) {
+                    if (mg.list.isEmpty()) {
+                        cm.remove(key)
+                    } else if (tx.to < 0 && accOf(tx.acc)?.sav != true) {
+                        if (tx.amt < 0) mg.tot.exp = r2(Math.max(0.0, mg.tot.exp + tx.amt))
+                        else mg.tot.inc = r2(Math.max(0.0, mg.tot.inc - tx.amt))
+                    }
+                } else {
+                    histDirty = true
+                }
+            }
+        }
+    }
+
     private fun addTx(label: String, amt: Double, acc: Int, to: Int = -1, cat: String = "", t: Long = System.currentTimeMillis(), tpl: String = "", amt2: Double = -1.0): Boolean {
         if (cfgCorrupt) {
             snack("Saving is paused until settings are restored")
@@ -1850,6 +2019,7 @@ class MainActivity : Activity() {
         val tx = Tx(UUID.randomUUID().toString(), t, acc, label, amt, to, cat, tpl, amt2)
         txs.add(tx)
         newTxId = tx.id
+        onTxAddedToCache(tx)
         val o = JSONObject().put("k", "tx").put("id", tx.id).put("t", tx.t).put("acc", tx.acc).put("l", label).put("a", amt)
         if (to >= 0) o.put("to", to)
         if (cat.isNotEmpty()) o.put("cat", cat)
@@ -1875,18 +2045,20 @@ class MainActivity : Activity() {
                 file.forEachLine { line ->
                     if (line.isBlank()) return@forEachLine
                     var out = line
-                    try {
-                        val o = JSONObject(line)
-                        if (o.getString("k") == "tx" && o.getString("id") == nw.id) {
-                            val n = JSONObject().put("k", "tx").put("id", nw.id).put("t", nw.t).put("acc", nw.acc)
-                                .put("l", nw.label).put("a", nw.amt)
-                            if (nw.to >= 0) n.put("to", nw.to)
-                            if (nw.cat.isNotEmpty()) n.put("cat", nw.cat)
-                            if (nw.tpl.isNotEmpty()) n.put("tpl", nw.tpl)
-                            if (nw.amt2 >= 0.0) n.put("a2", nw.amt2)
-                            out = n.toString()
+                    if (line.contains(nw.id)) {
+                        try {
+                            val o = JSONObject(line)
+                            if (o.getString("k") == "tx" && o.getString("id") == nw.id) {
+                                val n = JSONObject().put("k", "tx").put("id", nw.id).put("t", nw.t).put("acc", nw.acc)
+                                    .put("l", nw.label).put("a", nw.amt)
+                                if (nw.to >= 0) n.put("to", nw.to)
+                                if (nw.cat.isNotEmpty()) n.put("cat", nw.cat)
+                                if (nw.tpl.isNotEmpty()) n.put("tpl", nw.tpl)
+                                if (nw.amt2 >= 0.0) n.put("a2", nw.amt2)
+                                out = n.toString()
+                            }
+                        } catch (e: Exception) {
                         }
-                    } catch (e: Exception) {
                     }
                     w.write(out)
                     w.newLine()
@@ -1911,13 +2083,17 @@ class MainActivity : Activity() {
                 file.forEachLine { line ->
                     if (line.isBlank()) return@forEachLine
                     var out = line
-                    try {
-                        val o = JSONObject(line)
-                        if (o.getString("k") == "tx" && o.getString("id") in ids) {
-                            if (cat.isEmpty()) o.remove("cat") else o.put("cat", cat)
-                            out = o.toString()
+                    val fastId = jsonField(line, "\"id\":\"")
+                    val mayMatch = if (fastId != null) fastId in ids else line.contains("\"id\"")
+                    if (mayMatch) {
+                        try {
+                            val o = JSONObject(line)
+                            if (o.getString("k") == "tx" && o.getString("id") in ids) {
+                                if (cat.isEmpty()) o.remove("cat") else o.put("cat", cat)
+                                out = o.toString()
+                            }
+                        } catch (e: Exception) {
                         }
-                    } catch (e: Exception) {
                     }
                     w.write(out)
                     w.newLine()
@@ -1957,6 +2133,7 @@ class MainActivity : Activity() {
                     val x = txs[i]
                     if (x.id in ids) txs[i] = Tx(x.id, x.t, x.acc, x.label, x.amt, x.to, newCat, x.tpl)
                 }
+                invalidateTx()
                 render()
             } else {
                 snack("Couldn't save entry")
@@ -1969,13 +2146,15 @@ class MainActivity : Activity() {
             return
         }
         txs.remove(tx)
+        onTxRemovedFromCache(tx)
         append(JSONObject().put("k", "undo").put("ref", tx.id).put("t", System.currentTimeMillis()))
         render()
     }
 
-    // balance of every account in one pass over the transactions (account id -> balance)
+    // balance of every account in one pass over the transactions (account id -> balance), cached until invalidated
     private fun balMap(): HashMap<Int, Double> {
-        val m = HashMap<Int, Double>()
+        if (!balDirty) cachedBals?.let { return it }
+        val m = HashMap<Int, Double>(accs.size * 2)
         for (a in accs) m[a.id] = a.open
         for (x in txs) {
             if (x.to >= 0) {                       // transfer: out of one account, into the other
@@ -1988,7 +2167,9 @@ class MainActivity : Activity() {
                 if (c != null) m[x.acc] = c + x.amt
             }
         }
-        for (k in m.keys.toList()) m[k] = rnd(accOf(k), m[k] ?: 0.0)
+        for (a in accs) m[a.id] = rnd(a, m[a.id] ?: 0.0)
+        cachedBals = m
+        balDirty = false
         return m
     }
 
@@ -2008,13 +2189,17 @@ class MainActivity : Activity() {
         if (cfgCorrupt) return false
         if (!file.exists()) return true
         return try {
+            val accTok = "\"acc\":$accId"
+            val toTok = "\"to\":$accId"
             val gone = HashSet<String>()
             file.forEachLine { line ->
                 if (line.isBlank()) return@forEachLine
-                try {
-                    val o = JSONObject(line)
-                    if (o.getString("k") == "tx" && (o.getInt("acc") == accId || o.optInt("to", -1) == accId)) gone.add(o.getString("id"))
-                } catch (e: Exception) {
+                if (line.contains(accTok) || line.contains(toTok) || line.contains("\"acc\": ") || line.contains("\"to\": ")) {
+                    try {
+                        val o = JSONObject(line)
+                        if (o.getString("k") == "tx" && (o.getInt("acc") == accId || o.optInt("to", -1) == accId)) gone.add(o.getString("id"))
+                    } catch (e: Exception) {
+                    }
                 }
             }
             val tmp = File(filesDir, "transactions.jsonl.tmp")
@@ -2022,14 +2207,23 @@ class MainActivity : Activity() {
                 file.forEachLine { line ->
                     if (line.isBlank()) return@forEachLine
                     var keep = true
-                    try {
-                        val o = JSONObject(line)
-                        when (o.getString("k")) {
-                            "tx" -> if (o.getInt("acc") == accId || o.optInt("to", -1) == accId) keep = false
-                            "undo" -> if (o.getString("ref") in gone) keep = false
-                            else -> {}
+                    val fastRef = jsonField(line, "\"ref\":\"")
+                    val mayMatch = when {
+                        fastRef != null -> fastRef in gone
+                        line.contains(accTok) || line.contains(toTok) || line.contains("\"acc\": ") || line.contains("\"to\": ") -> true
+                        gone.isNotEmpty() && line.contains("\"ref\"") -> true
+                        else -> false
+                    }
+                    if (mayMatch) {
+                        try {
+                            val o = JSONObject(line)
+                            when (o.getString("k")) {
+                                "tx" -> if (o.getInt("acc") == accId || o.optInt("to", -1) == accId) keep = false
+                                "undo" -> if (o.getString("ref") in gone) keep = false
+                                else -> {}
+                            }
+                        } catch (e: Exception) {
                         }
-                    } catch (e: Exception) {
                     }
                     if (keep) {
                         w.write(line)
@@ -2081,6 +2275,7 @@ class MainActivity : Activity() {
         a.img?.let { deleteImg(it) }
         accs.remove(a)
         if (active == a.id) active = (accs.firstOrNull { it.plain } ?: accs[0]).id
+        invalidateAccs()
         saveCfg(true)
         render()
     }
@@ -2511,14 +2706,23 @@ class MainActivity : Activity() {
                 file.forEachLine { line ->
                     if (line.isBlank()) return@forEachLine
                     var keep = true
-                    try {
-                        val o = JSONObject(line)
-                        when (o.getString("k")) {
-                            "tx" -> if (o.getString("id") in ids) keep = false
-                            "undo" -> if (o.getString("ref") in ids) keep = false
-                            else -> {}
+                    val fastId = jsonField(line, "\"id\":\"")
+                    val fastRef = jsonField(line, "\"ref\":\"")
+                    val mayMatch = when {
+                        fastId != null && fastRef == null -> fastId in ids
+                        fastRef != null && fastId == null -> fastRef in ids
+                        else -> line.contains("\"id\"") || line.contains("\"ref\"")
+                    }
+                    if (mayMatch) {
+                        try {
+                            val o = JSONObject(line)
+                            when (o.getString("k")) {
+                                "tx" -> if (o.getString("id") in ids) keep = false
+                                "undo" -> if (o.getString("ref") in ids) keep = false
+                                else -> {}
+                            }
+                        } catch (e: Exception) {
                         }
-                    } catch (e: Exception) {
                     }
                     if (keep) {
                         w.write(line)
@@ -2565,6 +2769,7 @@ class MainActivity : Activity() {
         }
         for (a in accs) a.open = rnd(a, a.open + (delta[a.id] ?: 0.0))
         txs.removeAll { it.id in ids }
+        invalidateAccs()
         fold.remove("m$key")
         shown.remove(key)
         saveCfg(true)
@@ -2592,6 +2797,7 @@ class MainActivity : Activity() {
             accOf(tx.acc)?.let { it.open = rnd(it, it.open + tx.amt) }
         }
         txs.remove(tx)
+        invalidateAccs()
         saveCfg(true)
         render()
     }
@@ -2710,6 +2916,10 @@ class MainActivity : Activity() {
         if (sheet != null) closeSheet()
         openSwipeHolder = null
         closeOpenSwipe = null
+        homeTotalTv = null
+        homeActiveBalTv = null
+        homeHistHost = null
+        homeMonthUi.clear()
         val s = sv ?: return
         s.removeAllViews()
         val v = when (screen) {
@@ -2885,7 +3095,7 @@ class MainActivity : Activity() {
         root.addView(top)
     }
 
-    private fun header(root: LinearLayout, total: Double, hint: String) {
+    private fun header(root: LinearLayout, total: Double, hint: String): TextView {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(8), 0, dp(8))
@@ -2907,6 +3117,7 @@ class MainActivity : Activity() {
         topRow(root, col, false)
         if (edit) root.addView(tv(hint, 12f, SUB).apply { setPadding(dp(2), dp(6), 0, 0) })
         if (cfgCorrupt) root.addView(corruptBanner(), lp(MATCH, WRAP).apply { setMargins(0, dp(10), 0, 0) })
+        return balTv
     }
 
     // Shown only when stored settings couldn't be parsed: lets the user restore a backup or reset without risking data loss
@@ -3078,11 +3289,71 @@ class MainActivity : Activity() {
         }
     }
 
+    // Live references on Templates tab for <1ms surgical updates without rebuilding the template grid
+    private var homeTotalTv: TextView? = null
+    private var homeActiveBalTv: TextView? = null
+    private var homeHistHost: LinearLayout? = null
+    private val homeMonthUi = HashMap<Int, MonthUi>()
+
+    private fun fastUpdateTemplatesUi(tx: Tx) {
+        val totTv = homeTotalTv
+        val histHost = homeHistHost
+        if (screen != 0 || tab != 0 || edit || totTv == null || histHost == null) {
+            render()
+            return
+        }
+        closeOpenSwipe?.invoke()
+        val bals = balMap()
+        val tot = totalOf(bals)
+        totTv.text = fmt(tot)
+        totTv.setTextColor(if (tot < 0) DANGER else TEXT)
+        fitText(totTv, 46f, 22f, screenW() - dp(36) - dp(44) - dp(8))
+
+        val cur = activeAcc()
+        val curBal = bals[cur.id] ?: 0.0
+        homeActiveBalTv?.let {
+            it.text = fmt(curBal)
+            it.setTextColor(if (curBal < 0) DANGER else TEXT)
+        }
+
+        val mKey = monthKeyOf(tx.t)
+        val mu = homeMonthUi[mKey]
+        val mg = ensureHistory()[mKey]
+        if (mu != null && mg != null) {
+            mu.header.subTv.text = cnt(mg.list.size, "transaction")
+            mu.header.expTv.text = fmt(mg.tot.exp)
+            mu.header.expTv.setTextColor(if (mg.tot.exp == 0.0) SUB else DANGER)
+            mu.header.incTv.text = fmt(mg.tot.inc)
+            mu.header.incTv.setTextColor(if (mg.tot.inc == 0.0) SUB else ACCENT)
+            if (mu.body.visibility == View.VISIBLE) {
+                val pos = mg.list.indexOf(tx).let { if (it >= 0) it else 0 }
+                val lim = shown[mKey] ?: PAGE
+                if (pos < lim) {
+                    val insertAt = Math.min(pos, mu.rowsBox.childCount)
+                    mu.rowsBox.addView(
+                        txRow(tx, txDateFmt()),
+                        insertAt,
+                        lp(MATCH, WRAP).apply { setMargins(mu.indent - dp(1), dp(4), -dp(1), 0) }
+                    )
+                    while (mu.rowsBox.childCount > lim) {
+                        mu.rowsBox.removeViewAt(mu.rowsBox.childCount - 1)
+                    }
+                }
+                mu.refreshFooter()
+            }
+            newTxId = null
+        } else {
+            histHost.removeAllViews()
+            homeMonthUi.clear()
+            buildHistory(histHost)
+        }
+    }
+
     // ---------- Templates tab ----------
     private fun buildTemplates(): View {
         val bals = balMap()
         val root = page()
-        header(root, totalOf(bals), "Tap a template to edit it · hold and drag to reorder")
+        homeTotalTv = header(root, totalOf(bals), "Tap a template to edit it · hold and drag to reorder")
 
         // which account new entries go to
         val cur = activeAcc()
@@ -3098,7 +3369,9 @@ class MainActivity : Activity() {
         acl.addView(tv("Active account", 11f, SUB))
         acl.addView(tv(cur.name, 15f, TEXT, true, user = true))
         ac.addView(acl, lp(0, WRAP, 1f))
-        ac.addView(tv(fmt(curBal), 15f, if (curBal < 0) DANGER else TEXT, true))
+        val acBalTv = tv(fmt(curBal), 15f, if (curBal < 0) DANGER else TEXT, true)
+        homeActiveBalTv = acBalTv
+        ac.addView(acBalTv)
         ac.addView(tv("  ›", 18f, SUB))
         if (isWinter()) {
             // Antigravity-style sculpted snow drift sitting right on top of the Active Account box
@@ -3165,7 +3438,8 @@ class MainActivity : Activity() {
                         lastTapIdx = idx
                         if (addTx(t.label, t.amt, accOf(t.acc)?.id ?: active, -1, t.cat, tpl = t.id)) {
                             buzz()
-                            render()
+                            val added = txs.lastOrNull()
+                            if (added != null) fastUpdateTemplatesUi(added) else render()
                             playSuccess(ACCENT, closeAfter = autoClose)
                         }
                     }
@@ -3285,7 +3559,14 @@ class MainActivity : Activity() {
         grid.addView(add, ap)
         root.addView(grid)
 
-        buildHistory(root)
+        val histHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        homeHistHost = histHost
+        buildHistory(histHost)
+        root.addView(histHost, lp(MATCH, WRAP))
 
         return root
     }
@@ -3293,6 +3574,12 @@ class MainActivity : Activity() {
     // ---------- history: months and years ----------
 
     private class Tot(var exp: Double = 0.0, var inc: Double = 0.0)
+    private class FolderUi(val view: View, val subTv: TextView, val expTv: TextView, val incTv: TextView, val chevIv: ImageView)
+    private class MonthUi(
+        val key: Int, val indent: Int, val header: FolderUi,
+        val body: LinearLayout, val rowsBox: LinearLayout, val footerBox: LinearLayout,
+        val refreshFooter: () -> Unit
+    )
 
     // folder key -> opened (true) or closed (false) by the user; lives until the app is closed
     private val fold = HashMap<String, Boolean>()
@@ -3300,30 +3587,45 @@ class MainActivity : Activity() {
     private var foldAnim: String? = null   // folder whose arrow should turn on the next render
     private val PAGE = 15
 
-    private fun totOf(list: List<Tx>): Tot {
-        val t = Tot()
-        for (x in list) {
-            if (x.to >= 0) continue        // a transfer moves money between accounts: not an expense or an income
-            if (accOf(x.acc)?.sav == true) continue   // savings amounts have their own unit: not part of the totals
-            if (x.amt < 0) t.exp -= x.amt else t.inc += x.amt
+    private fun ensureHistory(): LinkedHashMap<Int, MonthGroup> {
+        if (!histDirty) cachedMonths?.let { return it }
+        val months = LinkedHashMap<Int, MonthGroup>()
+        if (txs.isNotEmpty()) {
+            val sorted = ArrayList(txs)
+            sorted.sortByDescending { it.t }
+            for (x in sorted) {
+                calCache.timeInMillis = x.t
+                val y = calCache.get(Calendar.YEAR)
+                val k = y * 12 + calCache.get(Calendar.MONTH)
+                val mg = months.getOrPut(k) { MonthGroup(k, y, ArrayList(), Tot()) }
+                mg.list.add(x)
+                if (x.to < 0 && accOf(x.acc)?.sav != true) {
+                    if (x.amt < 0) mg.tot.exp -= x.amt else mg.tot.inc += x.amt
+                }
+            }
+            for (mg in months.values) {
+                mg.tot.exp = r2(mg.tot.exp)
+                mg.tot.inc = r2(mg.tot.inc)
+            }
         }
-        t.exp = r2(t.exp)
-        t.inc = r2(t.inc)
-        return t
+        cachedMonths = months
+        histDirty = false
+        return months
     }
 
-    private fun sumLine(label: String, v: Double, color: Int): View {
+    private fun sumLine(label: String, v: Double, color: Int): Pair<View, TextView> {
         val l = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
         }
         l.addView(tv(label, 11f, SUB).apply { setPadding(0, 0, dp(6), 0) })
-        l.addView(tv(fmt(v), 13f, if (v == 0.0) SUB else color, true))
-        return l
+        val valTv = tv(fmt(v), 13f, if (v == 0.0) SUB else color, true)
+        l.addView(valTv)
+        return Pair(l, valTv)
     }
 
     // a month or year row: title + count on the left, Expenses / Incomes on the right, arrow at the end
-    private fun folderRow(fk: String, title: String, sub: String, tot: Tot, open: Boolean, onClick: () -> Unit): View {
+    private fun folderRow(fk: String, title: String, sub: String, tot: Tot, open: Boolean, onClick: () -> Unit): FolderUi {
         val r = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -3333,14 +3635,17 @@ class MainActivity : Activity() {
         }
         val l = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         l.addView(tv(title, 15.5f, TEXT, true))
-        l.addView(tv(sub, 12f, SUB))
+        val subTv = tv(sub, 12f, SUB)
+        l.addView(subTv)
         r.addView(l, lp(0, WRAP, 1f))
         val s = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
         }
-        s.addView(sumLine("Expenses", tot.exp, DANGER))
-        s.addView(sumLine("Incomes", tot.inc, ACCENT))
+        val (expRow, expTv) = sumLine("Expenses", tot.exp, DANGER)
+        val (incRow, incTv) = sumLine("Incomes", tot.inc, ACCENT)
+        s.addView(expRow)
+        s.addView(incRow)
         r.addView(s, lp(WRAP, WRAP))
 
         // the arrow of the folder that was just tapped starts from its old direction and turns
@@ -3351,7 +3656,7 @@ class MainActivity : Activity() {
         r.addView(ic, lp(dp(20), dp(20)).apply { setMargins(dp(8), 0, 0, 0) })
 
         pressFx(r, 0.98f)
-        return r
+        return FolderUi(r, subTv, expTv, incTv, ic)
     }
 
     // small canvas-drawn icons for swiped transaction row actions (0 = undo arrow, 1 = trash can)
@@ -3798,96 +4103,168 @@ class MainActivity : Activity() {
             return
         }
         if (edit) root.addView(tv("Hold a month to delete it", 12f, SUB).apply { setPadding(dp(2), 0, 0, dp(4)) })
-        val df = SimpleDateFormat("d MMM, HH:mm", loc())
-        val mf = SimpleDateFormat("MMMM yyyy", loc())
-        val cal = Calendar.getInstance()
-        val curYear = cal.get(Calendar.YEAR)
-        val nowKey = curYear * 12 + cal.get(Calendar.MONTH)
+        val df = txDateFmt()
+        val mf = monthDateFmt()
+        calCache.timeInMillis = System.currentTimeMillis()
+        val curYear = calCache.get(Calendar.YEAR)
+        val nowKey = curYear * 12 + calCache.get(Calendar.MONTH)
 
-        // month key (year * 12 + month) -> its transactions; newest month first
-        val months = LinkedHashMap<Int, ArrayList<Tx>>()
-        for (x in txs.sortedByDescending { it.t }) {
-            cal.timeInMillis = x.t
-            months.getOrPut(cal.get(Calendar.YEAR) * 12 + cal.get(Calendar.MONTH)) { ArrayList() }.add(x)
-        }
+        val months = ensureHistory()
 
-        fun month(key: Int, indent: Int) {
-            val list = months[key] ?: return
+        fun month(host: LinearLayout, key: Int, indent: Int) {
+            val mg = months[key] ?: return
             val fk = "m$key"
-            val open = fold[fk] ?: (key == nowKey)   // the current month starts open, the others closed
-            val title = mf.format(Date(list[0].t))
-            val row = folderRow(fk, title, cnt(list.size, "transaction"), totOf(list), open) {
-                fold[fk] = !open
-                foldAnim = fk
-                if (open) shown.remove(key)       // closing resets it back to the first 15
-                render()
+            var isOpen = fold[fk] ?: (key == nowKey)   // the current month starts open, the others closed
+            val title = mf.format(Date(mg.list[0].t))
+
+            val body = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                clipChildren = false
+                clipToPadding = false
+                visibility = if (isOpen) View.VISIBLE else View.GONE
             }
-            if (edit) {
-                // edit mode: hold a month to delete everything in it
-                row.isHapticFeedbackEnabled = false
-                row.setOnLongClickListener {
-                    buzz()
-                    requestDeleteMonth(key, title, list)
-                    true
-                }
+            val rowsBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                clipChildren = false
+                clipToPadding = false
             }
-            // Month card is slightly wider than its child transactions (-6dp vs -1dp into the 18dp page padding)
-            root.addView(row, lp(MATCH, WRAP).apply { setMargins(indent - dp(6), dp(6), -dp(6), 0) })
-            if (open) {
+            val footerBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                clipChildren = false
+                clipToPadding = false
+            }
+            body.addView(rowsBox, lp(MATCH, WRAP))
+            body.addView(footerBox, lp(MATCH, WRAP))
+
+            var headerUi: FolderUi? = null
+
+            lateinit var refreshFooter: () -> Unit
+
+            fun closeMonthInPlace() {
+                closeOpenSwipe?.invoke()
+                isOpen = false
+                fold[fk] = false
+                shown.remove(key)
+                rowsBox.removeAllViews()
+                footerBox.removeAllViews()
+                body.visibility = View.GONE
+                headerUi?.chevIv?.animate()?.rotation(0f)?.setDuration(220L)?.setInterpolator(easeIO)?.start()
+            }
+
+            fun populateRows() {
+                rowsBox.removeAllViews()
                 val lim = shown[key] ?: PAGE
-                for (x in list.take(lim)) {
-                    root.addView(txRow(x, df), lp(MATCH, WRAP).apply { setMargins(indent - dp(1), dp(4), -dp(1), 0) })
+                val count = Math.min(mg.list.size, lim)
+                for (i in 0 until count) {
+                    rowsBox.addView(txRow(mg.list[i], df), lp(MATCH, WRAP).apply { setMargins(indent - dp(1), dp(4), -dp(1), 0) })
                 }
-                if (list.size > lim) {
-                    val more = tv(if (lang == "tr") "Daha fazla göster (${list.size - lim} kaldı)" else "Show more (${list.size - lim} left)", 13f, SUB, true).apply {
+                refreshFooter()
+            }
+
+            refreshFooter = {
+                footerBox.removeAllViews()
+                val lim = shown[key] ?: PAGE
+                if (mg.list.size > lim) {
+                    val more = tv(if (lang == "tr") "Daha fazla göster (${mg.list.size - lim} kaldı)" else "Show more (${mg.list.size - lim} left)", 13f, SUB, true).apply {
                         gravity = Gravity.CENTER
                         setPadding(dp(12), dp(10), dp(12), dp(10))
                         background = RippleDrawable(ColorStateList.valueOf(0x26FFFFFF), txBox(KEY), null)
                         setOnClickListener {
-                            shown[key] = Int.MAX_VALUE   // show everything in this month
-                            render()
+                            val start = rowsBox.childCount
+                            shown[key] = Int.MAX_VALUE   // show everything in this month in-place
+                            for (i in start until mg.list.size) {
+                                rowsBox.addView(txRow(mg.list[i], df), lp(MATCH, WRAP).apply { setMargins(indent - dp(1), dp(4), -dp(1), 0) })
+                            }
+                            refreshFooter()
                         }
                     }
                     pressFx(more, 0.97f)
-                    root.addView(more, lp(MATCH, WRAP).apply { setMargins(indent - dp(1), dp(4), -dp(1), 0) })
-                } else if (list.size > PAGE) {
+                    footerBox.addView(more, lp(MATCH, WRAP).apply { setMargins(indent - dp(1), dp(4), -dp(1), 0) })
+                } else if (mg.list.size > PAGE) {
                     val less = tv("Show less", 13f, SUB, true).apply {
                         gravity = Gravity.CENTER
                         setPadding(dp(12), dp(10), dp(12), dp(10))
                         background = RippleDrawable(ColorStateList.valueOf(0x26FFFFFF), txBox(KEY), null)
-                        setOnClickListener {
-                            fold[fk] = false             // close the whole month
-                            foldAnim = fk                // its arrow turns back down
-                            shown.remove(key)
-                            render()
-                        }
+                        setOnClickListener { closeMonthInPlace() }
                     }
                     pressFx(less, 0.97f)
-                    root.addView(less, lp(MATCH, WRAP).apply { setMargins(indent - dp(1), dp(4), -dp(1), 0) })
+                    footerBox.addView(less, lp(MATCH, WRAP).apply { setMargins(indent - dp(1), dp(4), -dp(1), 0) })
                 }
             }
+
+            val ui = folderRow(fk, title, cnt(mg.list.size, "transaction"), mg.tot, isOpen) {
+                if (isOpen) {
+                    closeMonthInPlace()
+                } else {
+                    isOpen = true
+                    fold[fk] = true
+                    populateRows()
+                    body.visibility = View.VISIBLE
+                    headerUi?.chevIv?.animate()?.rotation(180f)?.setDuration(220L)?.setInterpolator(easeIO)?.start()
+                }
+            }
+            headerUi = ui
+            if (edit) {
+                // edit mode: hold a month to delete everything in it
+                ui.view.isHapticFeedbackEnabled = false
+                ui.view.setOnLongClickListener {
+                    buzz()
+                    requestDeleteMonth(key, title, mg.list)
+                    true
+                }
+            }
+            // Month card is slightly wider than its child transactions (-6dp vs -1dp into the 18dp page padding)
+            host.addView(ui.view, lp(MATCH, WRAP).apply { setMargins(indent - dp(6), dp(6), -dp(6), 0) })
+            host.addView(body, lp(MATCH, WRAP))
+            if (isOpen) populateRows()
+            homeMonthUi[key] = MonthUi(key, indent, ui, body, rowsBox, footerBox, refreshFooter)
         }
 
         // this year's months stay on top level, months of earlier years go under a year folder
         val past = LinkedHashMap<Int, ArrayList<Int>>()
         for (k in months.keys) {
             val y = k / 12
-            if (y >= curYear) month(k, 0) else past.getOrPut(y) { ArrayList() }.add(k)
+            if (y >= curYear) month(root, k, 0) else past.getOrPut(y) { ArrayList() }.add(k)
         }
         for ((y, keys) in past) {
-            val all = ArrayList<Tx>()
-            for (k in keys) months[k]?.let { all.addAll(it) }
+            val yTot = Tot()
+            for (k in keys) months[k]?.let {
+                yTot.exp += it.tot.exp
+                yTot.inc += it.tot.inc
+            }
+            yTot.exp = r2(yTot.exp)
+            yTot.inc = r2(yTot.inc)
             val fk = "y$y"
-            val open = fold[fk] ?: false
-            root.addView(
-                folderRow(fk, y.toString(), cnt(keys.size, "month"), totOf(all), open) {
-                    fold[fk] = !open
-                    foldAnim = fk
-                    render()
-                },
-                lp(MATCH, WRAP).apply { setMargins(-dp(6), dp(6), -dp(6), 0) }
-            )
-            if (open) for (k in keys) month(k, dp(10))
+            var yOpen = fold[fk] ?: false
+            val yearBody = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                clipChildren = false
+                clipToPadding = false
+                visibility = if (yOpen) View.VISIBLE else View.GONE
+            }
+            var yUi: FolderUi? = null
+            val ui = folderRow(fk, y.toString(), cnt(keys.size, "month"), yTot, yOpen) {
+                if (yOpen) {
+                    closeOpenSwipe?.invoke()
+                    yOpen = false
+                    fold[fk] = false
+                    for (k in keys) homeMonthUi.remove(k)
+                    yearBody.removeAllViews()
+                    yearBody.visibility = View.GONE
+                    yUi?.chevIv?.animate()?.rotation(0f)?.setDuration(220L)?.setInterpolator(easeIO)?.start()
+                } else {
+                    yOpen = true
+                    fold[fk] = true
+                    yearBody.removeAllViews()
+                    for (k in keys) month(yearBody, k, dp(10))
+                    yearBody.visibility = View.VISIBLE
+                    yUi?.chevIv?.animate()?.rotation(180f)?.setDuration(220L)?.setInterpolator(easeIO)?.start()
+                }
+            }
+            yUi = ui
+            root.addView(ui.view, lp(MATCH, WRAP).apply { setMargins(-dp(6), dp(6), -dp(6), 0) })
+            root.addView(yearBody, lp(MATCH, WRAP))
+            if (yOpen) for (k in keys) month(yearBody, k, dp(10))
         }
         newTxId = null
         foldAnim = null
@@ -4044,6 +4421,7 @@ class MainActivity : Activity() {
         sub.add(to, sub.removeAt(from))
         var n = 0
         for (i in accs.indices) if (accGroup(accs[i]) == group) accs[i] = sub[n++]
+        invalidateAccs()
         saveCfg()
     }
 
@@ -4118,6 +4496,7 @@ class MainActivity : Activity() {
         imgDir().listFiles()?.forEach { it.delete() }
         bmpCache.clear()
         txs.clear()
+        invalidateTx()
         autoClose = false
         vibrate = true
         lang = "tr"
@@ -4797,12 +5176,15 @@ class MainActivity : Activity() {
         return l
     }
 
-    // display name: a built-in category that still has its original name follows the app language
-    private fun cn(c: Cat): String {
-        for (p in EXP_CATS) if (p.first == c.id && p.second == c.name) return s(c.name)
-        for (p in INC_CATS) if (p.first == c.id && p.second == c.name) return s(c.name)
-        return c.name
+    private val BUILTIN_MAP: Map<String, String> by lazy {
+        HashMap<String, String>(EXP_CATS.size + INC_CATS.size).apply {
+            for (p in EXP_CATS) put(p.first, p.second)
+            for (p in INC_CATS) put(p.first, p.second)
+        }
     }
+
+    // display name: a built-in category that still has its original name follows the app language
+    private fun cn(c: Cat): String = if (BUILTIN_MAP[c.id] == c.name) s(c.name) else c.name
 
     // moves a category inside its own kind (from / to are positions among the categories of that kind)
     private fun moveCat(kind: Int, from: Int, to: Int) {
@@ -4811,6 +5193,7 @@ class MainActivity : Activity() {
         sub.add(to, sub.removeAt(from))
         var n = 0
         for (i in cats.indices) if (cats[i].kind == kind) cats[i] = sub[n++]
+        invalidateCats()
         saveCfg()
     }
 
@@ -4823,8 +5206,13 @@ class MainActivity : Activity() {
     // display name of a category id; null when there is none (empty id, or a category that was deleted)
     private fun catName(id: String): String? {
         if (id.isEmpty()) return null
-        for (c in cats) if (c.id == id) return cn(c)
-        return null
+        if (catDirty || catCacheLang != lang) {
+            catNameCache.clear()
+            for (c in cats) catNameCache[c.id] = cn(c)
+            catCacheLang = lang
+            catDirty = false
+        }
+        return catNameCache[id]
     }
 
     private fun catsJson(): JSONArray {
@@ -5576,11 +5964,12 @@ class MainActivity : Activity() {
                 if (same != null) {
                     cat = same
                 } else if (target != null) {
-                    if (nm != cn(target)) target.name = nm
+                    if (nm != cn(target)) { target.name = nm; invalidateCats() }
                     saveCfg()
                 } else {
                     val nc = Cat("c_" + UUID.randomUUID().toString().substring(0, 8), nm, kind)
                     cats.add(nc)
+                    invalidateCats()
                     saveCfg()
                     cat = nc.id
                 }
@@ -5695,6 +6084,7 @@ class MainActivity : Activity() {
             val target = editing
             if (target != null) {
                 cats.remove(target)
+                invalidateCats()
                 tpls.forEach { if (it.cat == target.id) it.cat = "" }
                 if (cat == target.id) cat = ""
                 saveCfg()
@@ -5744,6 +6134,7 @@ class MainActivity : Activity() {
                 if (updateTx(nw)) {
                     val i = txs.indexOf(ed)
                     if (i >= 0) txs[i] = nw
+                    invalidateTx()
                     ok = true
                 } else if (!cfgCorrupt) {
                     snack("Couldn't save entry")
@@ -5937,6 +6328,7 @@ class MainActivity : Activity() {
             if (origImg != null && origImg != st.img) deleteImg(origImg)
             a.color = st.color
             a.img = st.img
+            invalidateAccs()
             saveCfg()
             render()
         }
@@ -5976,6 +6368,7 @@ class MainActivity : Activity() {
                     st.color, st.img, ao.hide, sav, if (sav) ao.unit.trim() else "", if (sav) false else ao.pas
                 )
             )
+            invalidateAccs()
             saveCfg()
             render()
         }
@@ -6911,7 +7304,7 @@ class MainActivity : Activity() {
             val padVis = pad.visibility == View.VISIBLE
             amtBox.background = box(BG, if (padVis) ACCENT else BORDER)
             nameEt.background = box(BG, if (!padVis && nameEt.hasFocus()) ACCENT else BORDER)
-            unitEt?.background = box(BG, if (!padVis && unitEt?.hasFocus() == true) ACCENT else BORDER)
+    unitEt?.background = box(BG, if (!padVis && unitEt?.hasFocus() == true) ACCENT else BORDER)
         }
 
         fun showPad(on: Boolean) {
@@ -7019,11 +7412,12 @@ class MainActivity : Activity() {
                 if (same != null) {
                     cr[0] = same
                 } else if (target != null) {
-                    if (nm != cn(target)) target.name = nm
+                    if (nm != cn(target)) { target.name = nm; invalidateCats() }
                     saveCfg()
                 } else {
                     val nc = Cat("c_" + UUID.randomUUID().toString().substring(0, 8), nm, k)
                     cats.add(nc)
+                    invalidateCats()
                     saveCfg()
                     cr[0] = nc.id
                 }
@@ -7048,6 +7442,7 @@ class MainActivity : Activity() {
             val target = catEditing
             if (target != null) {
                 cats.remove(target)
+                invalidateCats()
                 tpls.forEach { if (it.cat == target.id) it.cat = "" }
                 if (cr[0] == target.id) cr[0] = ""
                 saveCfg()
