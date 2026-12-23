@@ -3659,7 +3659,7 @@ class MainActivity : Activity() {
         return FolderUi(r, subTv, expTv, incTv, ic)
     }
 
-    // small canvas-drawn icons for swiped transaction row actions (0 = undo arrow, 1 = trash can)
+    // small canvas-drawn icons for swiped transaction row actions (0 = undo arrow, 1 = trash can; precomputed path, 0 alloc onDraw)
     private fun rowActionIcon(kind: Int, tint: Int): View = object : View(this@MainActivity) {
         private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = tint
@@ -3668,12 +3668,15 @@ class MainActivity : Activity() {
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
+        private val path = Path()
 
-        override fun onDraw(c: Canvas) {
-            val cx = width / 2f
-            val cy = height / 2f
-            val u = width * 0.34f
-            val path = Path()
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            path.reset()
+            if (w <= 0 || h <= 0) return
+            val cx = w / 2f
+            val cy = h / 2f
+            val u = w * 0.34f
             if (kind == 0) {
                 // curved undo arrow pointing left
                 path.moveTo(cx - u, cy - 0.25f * u)
@@ -3698,8 +3701,9 @@ class MainActivity : Activity() {
                 path.moveTo(cx + 0.2f * u, cy - 0.15f * u)
                 path.lineTo(cx + 0.16f * u, cy + 0.5f * u)
             }
-            c.drawPath(path, p)
         }
+
+        override fun onDraw(c: Canvas) = c.drawPath(path, p)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -3758,12 +3762,11 @@ class MainActivity : Activity() {
         r.addView(amtTv)
         holder.addView(r, FrameLayout.LayoutParams(MATCH, WRAP))
 
-        // Right-side compact drawer slides in smoothly while the amount glides left beside it (never hidden)
-        // and the whole card physically shifts left into the margin (WhatsApp feel) then springs back to 0
-        val actions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            visibility = View.INVISIBLE
-        }
+        // Right-side compact drawer is built lazily on first horizontal swipe (saves 7 views per unswiped row)
+        // and slides on GPU while the amount translates left and `info` clips via clipBounds (0 layout passes)
+        var actions: LinearLayout? = null
+        val infoClip = Rect()
+        var infoClipActive = false
 
         fun actionBtn(kind: Int, label: String, bgColor: Int, onClick: () -> Unit): LinearLayout {
             val b = LinearLayout(this).apply {
@@ -3789,26 +3792,39 @@ class MainActivity : Activity() {
         var curOpen = 0f        // 0 = drawer closed, revealF = drawer open
         var openVel = 0f
         var openTarget = 0f
-        var lastPadR = padH
         var spRunning = false
         var spLastMs = 0L
+
+        lateinit var ensureActions: () -> LinearLayout
 
         fun applyVisuals(cx: Float, op: Float) {
             cardX = cx
             curOpen = op
             holder.translationX = cx
             val clampedOp = op.coerceIn(0f, revealF)
-            val padR = if (clampedOp <= 0.5f) padH else padH + Math.round(clampedOp)
-            if (padR != lastPadR) {
-                lastPadR = padR
-                r.setPadding(padH, padV, padR, padV)
-            }
             if (clampedOp <= 0.5f) {
-                if (actions.visibility != View.INVISIBLE) actions.visibility = View.INVISIBLE
+                if (amtTv.translationX != 0f) amtTv.translationX = 0f
+                if (infoClipActive) {
+                    infoClipActive = false
+                    info.clipBounds = null
+                }
+                actions?.let { if (it.visibility != View.INVISIBLE) it.visibility = View.INVISIBLE }
                 return
             }
-            if (actions.visibility != View.VISIBLE) actions.visibility = View.VISIBLE
-            actions.translationX = revealF - clampedOp
+            amtTv.translationX = -clampedOp
+            val iw = info.width
+            val ih = info.height
+            if (iw > 0 && ih > 0) {
+                val clipRight = (iw - Math.round(clampedOp)).coerceAtLeast(0)
+                if (!infoClipActive || infoClip.right != clipRight || infoClip.bottom != ih) {
+                    infoClip.set(0, 0, clipRight, ih)
+                    info.clipBounds = infoClip
+                    infoClipActive = true
+                }
+            }
+            val act = ensureActions()
+            if (act.visibility != View.VISIBLE) act.visibility = View.VISIBLE
+            act.translationX = revealF - clampedOp
         }
 
         val spTick = object : Runnable {
@@ -3881,26 +3897,34 @@ class MainActivity : Activity() {
             startSpring(0f, initCardVel, initOpenVel)
         }
 
-        val undoBtn = actionBtn(0, "Undo", 0xFF2B2B32.toInt()) {
-            if (busy) return@actionBtn
-            busy = true
-            stopSpring()
-            if (openSwipeHolder === holder) {
-                openSwipeHolder = null
-                closeOpenSwipe = null
+        ensureActions = {
+            actions ?: LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                visibility = View.INVISIBLE
+                translationX = revealF
+                val undoBtn = actionBtn(0, "Undo", 0xFF2B2B32.toInt()) {
+                    if (busy) return@actionBtn
+                    busy = true
+                    stopSpring()
+                    if (openSwipeHolder === holder) {
+                        openSwipeHolder = null
+                        closeOpenSwipe = null
+                    }
+                    holder.animate().alpha(0f).translationX(dp(40).toFloat()).setDuration(UNDO_DUR).setInterpolator(easeOut)
+                        .withEndAction { undo(tx) }
+                        .start()
+                }
+                val delBtn = actionBtn(1, "Delete", DANGER) {
+                    if (busy) return@actionBtn
+                    closeRow()
+                    requestDeleteTx(tx)
+                }
+                addView(undoBtn, lp(btnW, MATCH))
+                addView(delBtn, lp(btnW, MATCH))
+                holder.addView(this, FrameLayout.LayoutParams(revealW, MATCH, Gravity.END))
+                actions = this
             }
-            holder.animate().alpha(0f).translationX(dp(40).toFloat()).setDuration(UNDO_DUR).setInterpolator(easeOut)
-                .withEndAction { undo(tx) }
-                .start()
         }
-        val delBtn = actionBtn(1, "Delete", DANGER) {
-            if (busy) return@actionBtn
-            closeRow()
-            requestDeleteTx(tx)
-        }
-        actions.addView(undoBtn, lp(btnW, MATCH))
-        actions.addView(delBtn, lp(btnW, MATCH))
-        holder.addView(actions, FrameLayout.LayoutParams(revealW, MATCH, Gravity.END))
 
         // WhatsApp-style swipe: card physically slides left with elastic feel + haptic tick at latch,
         // then springs right back to its original place on release while the compact buttons snap open
@@ -3993,6 +4017,7 @@ class MainActivity : Activity() {
                         } else if (Math.abs(dx) > slop && Math.abs(dx) >= Math.abs(dy)) {
                             if (dx < 0f || startWasOpen) {
                                 dragging = true
+                                ensureActions()
                                 dragStartX = e.rawX
                                 v.removeCallbacks(pressRun)
                                 v.removeCallbacks(longRun)
@@ -5013,7 +5038,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // icons are drawn in code (0 = income: arrow down, 1 = expense: arrow up, 2 = transfer: two arrows)
+    // icons are drawn in code (0 = income: arrow down, 1 = expense: arrow up, 2 = transfer: two arrows; precomputed path, 0 alloc onDraw)
     private fun menuIcon(kind: Int, tint: Int): View = object : View(this@MainActivity) {
         private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = tint
@@ -5022,12 +5047,15 @@ class MainActivity : Activity() {
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
+        private val path = Path()
 
-        override fun onDraw(c: Canvas) {
-            val cx = width / 2f
-            val cy = height / 2f
-            val u = width * 0.2f
-            val path = Path()
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            path.reset()
+            if (w <= 0 || h <= 0) return
+            val cx = w / 2f
+            val cy = h / 2f
+            val u = w * 0.2f
             fun tray() {
                 path.moveTo(cx - u, cy + 0.6f * u)
                 path.lineTo(cx - u, cy + u)
@@ -5060,8 +5088,9 @@ class MainActivity : Activity() {
                     path.lineTo(cx - 0.4f * u, cy + 0.95f * u)
                 }
             }
-            c.drawPath(path, p)
         }
+
+        override fun onDraw(c: Canvas) = c.drawPath(path, p)
     }
 
     private fun openAddMenu() {
