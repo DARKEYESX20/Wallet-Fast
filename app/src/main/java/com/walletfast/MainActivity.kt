@@ -943,6 +943,8 @@ class MainActivity : Activity() {
     private var vibrate = true     // Vibration setting (Edit mode)
     private var lang = "tr"        // "tr" or "en", Turkish is the default
     private var winterMode = 0     // 0 = Auto (Dec 15 - Jan 15), 1 = On, 2 = Off
+    private var cfgCorrupt = false // true when stored cfg couldn't be parsed: blocks all disk overwrites until restored/reset
+    private var cfgRecovered = false // true once on startup if cfg was auto-repaired from cfg_bak
 
     private fun loc(): Locale = if (lang == "tr") Locale.forLanguageTag("tr-TR") else Locale.US
 
@@ -1107,6 +1109,13 @@ class MainActivity : Activity() {
         "Auto" to "Oto",
         "On" to "Açık",
         "Off" to "Kapalı",
+        "Couldn't read settings" to "Ayarlar okunamadı",
+        "Saving is paused so your stored data isn't overwritten. You can restore a backup or reset." to
+                "Kayıtlı verilerinin üzerine yazılmaması için kaydetme durduruldu. Yedekten geri yükleyebilir veya verileri sıfırlayabilirsin.",
+        "Import backup" to "Yedek yükle",
+        "Reset" to "Sıfırla",
+        "Settings were repaired from backup" to "Ayarlar otomatik yedekten onarıldı",
+        "Saving is paused until settings are restored" to "Ayarlar kurtarılana kadar kaydetme durduruldu",
 
     )
 
@@ -1149,6 +1158,10 @@ class MainActivity : Activity() {
         loadTx()
         buildFrame()
         render()
+        if (cfgRecovered) {
+            cfgRecovered = false
+            frame?.post { snack("Settings were repaired from backup") }
+        }
     }
 
     override fun onRestart() {
@@ -1289,14 +1302,45 @@ class MainActivity : Activity() {
         return "$p $n"
     }
 
+    @SuppressLint("ApplySharedPref")
     private fun loadCfg() {
-        val s = getSharedPreferences("cfg", MODE_PRIVATE).getString("cfg", null)
-        if (s == null) { defaults(); saveCfg(); return }
+        val sp = getSharedPreferences("cfg", MODE_PRIVATE)
+        val rawCfg = sp.getString("cfg", null)
+        if (rawCfg == null) {
+            cfgCorrupt = false
+            defaults()
+            saveCfg(true)
+            return
+        }
         try {
-            applyCfg(parseCfg(JSONObject(s)))
-            saveCfg()
+            applyCfg(parseCfg(JSONObject(rawCfg)))
+            cfgCorrupt = false
+            val norm = cfgJson().toString()
+            val ed = sp.edit()
+            var dirty = false
+            if (norm != rawCfg) { ed.putString("cfg", norm); dirty = true }
+            if (sp.getString("cfg_bak", null) != norm) { ed.putString("cfg_bak", norm); dirty = true }
+            if (dirty) ed.apply()
         } catch (e: Exception) {
-            // never overwrite an existing saved config if parsing fails
+            // Try automatic self-healing from the last known good backup snapshot first
+            val bak = sp.getString("cfg_bak", null)
+            if (bak != null) {
+                try {
+                    applyCfg(parseCfg(JSONObject(bak)))
+                    cfgCorrupt = false
+                    cfgRecovered = true
+                    val norm = cfgJson().toString()
+                    sp.edit()
+                        .putString("cfg_corrupt", rawCfg)
+                        .putString("cfg", norm)
+                        .putString("cfg_bak", norm)
+                        .commit()
+                    return
+                } catch (_: Exception) {
+                }
+            }
+            // Never overwrite an existing saved config if parsing fails; lock writes until restored or reset
+            cfgCorrupt = true
             defaults()
         }
     }
@@ -1421,8 +1465,18 @@ class MainActivity : Activity() {
 
     @SuppressLint("ApplySharedPref")
     private fun saveCfg(sync: Boolean = false) {
-        val ed = getSharedPreferences("cfg", MODE_PRIVATE).edit().putString("cfg", cfgJson().toString())
-        if (sync) ed.commit() else ed.apply()
+        if (cfgCorrupt) {
+            snack("Saving is paused until settings are restored")
+            return
+        }
+        val json = cfgJson().toString()
+        val ed = getSharedPreferences("cfg", MODE_PRIVATE).edit().putString("cfg", json)
+        if (sync) {
+            ed.putString("cfg_bak", json)
+            ed.commit()
+        } else {
+            ed.apply()
+        }
     }
 
     // One-time rescue: an earlier build of this version wrote to "telefon.jsonl" by mistake.
@@ -1445,6 +1499,10 @@ class MainActivity : Activity() {
     }
 
     private fun loadTx() {
+        if (cfgCorrupt) {
+            txs.clear()
+            return
+        }
         val m = LinkedHashMap<String, Tx>()
         var maxId = -1
         if (file.exists()) {
@@ -1476,6 +1534,10 @@ class MainActivity : Activity() {
     }
 
     private fun append(o: JSONObject) {
+        if (cfgCorrupt) {
+            snack("Saving is paused until settings are restored")
+            return
+        }
         try {
             file.appendText(o.toString() + "\n")
         } catch (e: Exception) {
@@ -1484,6 +1546,10 @@ class MainActivity : Activity() {
     }
 
     private fun addTx(label: String, amt: Double, acc: Int, to: Int = -1, cat: String = "", t: Long = System.currentTimeMillis(), tpl: String = "", amt2: Double = -1.0) {
+        if (cfgCorrupt) {
+            snack("Saving is paused until settings are restored")
+            return
+        }
         val tx = Tx(UUID.randomUUID().toString(), t, acc, label, amt, to, cat, tpl, amt2)
         txs.add(tx)
         newTxId = tx.id
@@ -1500,6 +1566,10 @@ class MainActivity : Activity() {
 
     // an edited transaction replaces its own line in transactions.jsonl (same id, so undo lines still point at it)
     private fun updateTx(nw: Tx): Boolean {
+        if (cfgCorrupt) {
+            snack("Saving is paused until settings are restored")
+            return false
+        }
         if (!file.exists()) return false
         return try {
             val tmp = File(filesDir, "transactions.jsonl.tmp")
@@ -1535,6 +1605,7 @@ class MainActivity : Activity() {
     }
     // changes the category of these transactions in transactions.jsonl (same ids, so undo lines still point at them)
     private fun retagTx(ids: Set<String>, cat: String): Boolean {
+        if (cfgCorrupt) return false
         if (!file.exists()) return true
         return try {
             val tmp = File(filesDir, "transactions.jsonl.tmp")
@@ -1595,6 +1666,10 @@ class MainActivity : Activity() {
         }
     }
     private fun undo(tx: Tx) {
+        if (cfgCorrupt) {
+            snack("Saving is paused until settings are restored")
+            return
+        }
         txs.remove(tx)
         append(JSONObject().put("k", "undo").put("ref", tx.id).put("t", System.currentTimeMillis()))
         render()
@@ -1632,6 +1707,7 @@ class MainActivity : Activity() {
     // Rewrites transactions.jsonl without any line that belongs to this account
     // (its transactions and the undo lines that point at them). Returns false if it failed.
     private fun purgeAccountTx(accId: Int): Boolean {
+        if (cfgCorrupt) return false
         if (!file.exists()) return true
         return try {
             val gone = HashSet<String>()
@@ -1677,6 +1753,10 @@ class MainActivity : Activity() {
     private fun canDelete(a: Acc): Boolean = accs.size > 1 && (!a.plain || accs.any { it !== a && it.plain })
 
     private fun deleteAccount(a: Acc) {
+        if (cfgCorrupt) {
+            snack("Saving is paused until settings are restored")
+            return
+        }
         if (!canDelete(a)) return
         if (!purgeAccountTx(a.id)) {
             snack("Couldn't delete account")
@@ -1718,6 +1798,7 @@ class MainActivity : Activity() {
     }
 
     private fun deleteImg(name: String) {
+        if (cfgCorrupt) return
         bmpCache.remove(name)
         try {
             File(imgDir(), name).delete()
@@ -2103,6 +2184,7 @@ class MainActivity : Activity() {
 
     // rewrites transactions.jsonl without these transactions and the undo lines that point at them
     private fun purgeTx(ids: Set<String>): Boolean {
+        if (cfgCorrupt) return false
         if (!file.exists()) return true
         return try {
             val tmp = File(filesDir, "transactions.jsonl.tmp")
@@ -2502,6 +2584,40 @@ class MainActivity : Activity() {
         col.addView(balTv)
         topRow(root, col, false)
         if (edit) root.addView(tv(hint, 12f, SUB).apply { setPadding(dp(2), dp(6), 0, 0) })
+        if (cfgCorrupt) root.addView(corruptBanner(), lp(MATCH, WRAP).apply { setMargins(0, dp(10), 0, 0) })
+    }
+
+    // Shown only when stored settings couldn't be parsed: lets the user restore a backup or reset without risking data loss
+    private fun corruptBanner(): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = box(if (isWinter()) 0xFF1F141A.toInt() else 0xFF1D1214.toInt(), DANGER)
+        }
+        card.addView(tv("Couldn't read settings", 15f, DANGER, true))
+        card.addView(
+            tv("Saving is paused so your stored data isn't overwritten. You can restore a backup or reset.", 12.5f, TEXT)
+                .apply { setPadding(0, dp(4), 0, dp(10)) }
+        )
+        val btns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val imp = tv("Import backup", 13f, BG, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = tap(ACCENT)
+            setOnClickListener { startImport() }
+        }
+        pressFx(imp, 0.96f)
+        val rst = tv("Reset", 13f, DANGER, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = tap(KEY)
+            setOnClickListener { askReset() }
+        }
+        pressFx(rst, 0.96f)
+        btns.addView(imp, lp(0, WRAP, 1.3f).apply { setMargins(0, 0, dp(8), 0) })
+        btns.addView(rst, lp(0, WRAP, 1f))
+        card.addView(btns, lp(MATCH, WRAP))
+        return card
     }
 
     // ---------- drag to reorder (edit mode) ----------
@@ -3682,6 +3798,8 @@ class MainActivity : Activity() {
         vibrate = true
         lang = "tr"
         winterMode = 0
+        cfgCorrupt = false
+        getSharedPreferences("cfg", MODE_PRIVATE).edit().remove("cfg_corrupt").apply()
         defaults()
         saveCfg(true)
         updateWinterChrome()
@@ -3922,6 +4040,10 @@ class MainActivity : Activity() {
     }
 
     private fun startExport() {
+        if (cfgCorrupt) {
+            snack("Saving is paused until settings are restored")
+            return
+        }
         val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -4088,6 +4210,8 @@ class MainActivity : Activity() {
             snack("Couldn't import")
             return
         }
+        cfgCorrupt = false
+        getSharedPreferences("cfg", MODE_PRIVATE).edit().remove("cfg_corrupt").apply()
         applyCfg(b.cfg)
         saveCfg(true)
         updateWinterChrome()
