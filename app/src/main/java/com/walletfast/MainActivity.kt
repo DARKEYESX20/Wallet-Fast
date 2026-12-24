@@ -109,7 +109,8 @@ class MainActivity : Activity() {
     private class Cfg(
         val accs: List<Acc>, val tpls: List<Tpl>, val active: Int,
         val nid: Int, val autoClose: Boolean, val vibrate: Boolean, val lang: String,
-        val cats: List<Cat>, val winterMode: Int = 0, val migrated: Boolean = false
+        val cats: List<Cat>, val winterMode: Int = 0, val migrated: Boolean = false,
+        val snowHeavy: Boolean = false
     )
 
     // a parsed backup file, checked and ready to be applied
@@ -247,100 +248,102 @@ class MainActivity : Activity() {
             val wf = w.toFloat()
             val hf = h.toFloat()
 
-            // 1. Soft cold blue-white radial haze hugging the top-right corner
+            // 1. Multi-lobed organic frosted-glass condensation veil hugging the corner (soft, never harsh)
             val hazeP = Paint(Paint.ANTI_ALIAS_FLAG)
-            c.save()
-            c.scale(1f, hf / wf, wf, 0f)
-            hazeP.shader = RadialGradient(
-                wf, 0f, wf * 0.96f,
-                intArrayOf(0x46E0F2FF.toInt(), 0x22B4D6FA.toInt(), 0x0A8FBCE8.toInt(), 0x008FBCE8),
-                floatArrayOf(0f, 0.34f, 0.70f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            c.drawCircle(wf, 0f, wf * 0.96f, hazeP)
-            c.restore()
+            fun drawLobe(lx: Float, ly: Float, lr: Float, sy: Float, c0: Int, c1: Int) {
+                c.save()
+                c.scale(1f, sy, lx, ly)
+                hazeP.shader = RadialGradient(
+                    lx, ly, lr,
+                    intArrayOf(c0, c1, 0x008BB8E8),
+                    floatArrayOf(0f, 0.46f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                c.drawCircle(lx, ly, lr, hazeP)
+                c.restore()
+            }
+            drawLobe(wf * 1.00f, 0f, wf * 0.88f, 0.56f, 0x38DDF0FF, 0x18A8CEF5)
+            drawLobe(wf * 0.72f, hf * 0.04f, wf * 0.44f, 0.48f, 0x22CCE6FF, 0x0C96C0EC)
+            drawLobe(wf * 0.96f, hf * 0.34f, wf * 0.36f, 0.62f, 0x26D8EEFF, 0x0EA0C8F2)
 
-            // 2. Organic fine frost dust (fast squared falloff, wavy natural frost boundary)
-            val rnd = java.util.Random(20261225L)
+            // 2. Ultra-fine crystalline rime grain concentrated tightly along the corner & top rim
+            val rnd = java.util.Random(20261229L)
             val dustP = Paint(Paint.ANTI_ALIAS_FLAG)
-            val count = 980
-            for (i in 0 until count) {
+            for (i in 0 until 820) {
                 val u = rnd.nextFloat()
                 val v = rnd.nextFloat()
-                val dx = 1f - u
-                val dy = v
+                val dx = (1f - u) * 1.06f
+                val dy = v * 1.12f
                 val d2 = dx * dx + dy * dy
-                if (d2 > 1.18f) continue
+                if (d2 > 1.05f) continue
                 val ang = Math.atan2(dy.toDouble(), dx.toDouble()).toFloat()
-                val edge = 0.86f + 0.15f * Math.sin((ang * 5.2f + 0.5f).toDouble()).toFloat() +
-                        0.06f * Math.sin((ang * 11.7f + 1.9f).toDouble()).toFloat()
+                val edge = 0.80f + 0.16f * Math.sin((ang * 4.5f + 0.7f).toDouble()).toFloat() +
+                        0.08f * Math.sin((ang * 9.8f + 2.1f).toDouble()).toFloat()
                 val dist = Math.sqrt(d2.toDouble()).toFloat() / edge
                 if (dist >= 1f) continue
                 val inv = 1f - dist
-                val fall = inv * inv
-                if (rnd.nextFloat() > 0.14f + 0.86f * fall) continue
-                val a = ((18f + 188f * fall) * (0.45f + 0.55f * rnd.nextFloat())).toInt().coerceIn(8, 222)
+                val fall = inv * inv * inv // steeper organic falloff: denser at glass edge, clean inside card
+                if (rnd.nextFloat() > 0.10f + 0.90f * fall) continue
+                val a = ((12f + 165f * fall) * (0.45f + 0.55f * rnd.nextFloat())).toInt().coerceIn(6, 196)
                 val cool = rnd.nextFloat()
-                dustP.color = if (cool < 0.35f) (a shl 24) or 0xFFFFFF
-                else if (cool < 0.78f) (a shl 24) or 0xDCEEFF
-                else (a shl 24) or 0xB4D7FA
-                val rad = (0.34f + rnd.nextFloat() * 0.70f * (0.45f + 0.55f * fall)) * d
+                dustP.color = if (cool < 0.30f) (a shl 24) or 0xFFFFFF
+                else if (cool < 0.76f) (a shl 24) or 0xD8ECFF
+                else (a shl 24) or 0xA8CEFA
+                val rad = (0.28f + rnd.nextFloat() * 0.56f * (0.35f + 0.65f * fall)) * d
                 c.drawCircle(u * wf, v * hf, rad, dustP)
             }
 
-            // 3. Razor-fine dendritic frost crystal needles radiating from the corner
+            // 3. Delicate feathered hoarfrost ferns curving gently near the corner (short, refined, never scratchy)
             val lineP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeCap = Paint.Cap.ROUND
             }
-            for (i in 0 until 18) {
-                val deg = 104f + (i / 17f) * 72f + (rnd.nextFloat() - 0.5f) * 5f
+            for (i in 0 until 12) {
+                val deg = 108f + (i / 11f) * 66f + (rnd.nextFloat() - 0.5f) * 6f
                 val radA = Math.toRadians(deg.toDouble())
-                var cx = wf - rnd.nextFloat() * 11f * d
-                var cy = rnd.nextFloat() * 7f * d
-                val totalLen = (18f + rnd.nextFloat() * 38f) * d
-                val segs = 2 + rnd.nextInt(2)
+                var cx = wf - rnd.nextFloat() * 6f * d
+                var cy = rnd.nextFloat() * 4f * d
+                val totalLen = (11f + rnd.nextFloat() * 20f) * d
+                val segs = 3
                 var curA = radA
                 for (s in 0 until segs) {
-                    val segLen = totalLen / segs * (0.75f + 0.4f * rnd.nextFloat())
+                    val segLen = totalLen / segs * (0.82f + 0.32f * rnd.nextFloat())
                     val nx = cx + Math.cos(curA).toFloat() * segLen
                     val ny = cy + Math.sin(curA).toFloat() * segLen
                     val t = 1f - s.toFloat() / segs
-                    val alpha = (28 + (68 * t * (0.5f + 0.5f * rnd.nextFloat())).toInt()).coerceIn(14, 110)
-                    lineP.strokeWidth = (0.40f + 0.40f * t) * d
-                    lineP.color = (alpha shl 24) or 0xE8F5FF
+                    val alpha = (14 + (44 * t * t * (0.6f + 0.4f * rnd.nextFloat())).toInt()).coerceIn(8, 62)
+                    lineP.strokeWidth = (0.32f + 0.34f * t) * d
+                    lineP.color = (alpha shl 24) or 0xE6F4FF
                     c.drawLine(cx, cy, nx, ny, lineP)
-                    val twigs = 1 + rnd.nextInt(2)
-                    for (tw in 0 until twigs) {
-                        val f = 0.35f + 0.45f * rnd.nextFloat()
+                    for (side in intArrayOf(-1, 1)) {
+                        if (rnd.nextFloat() < 0.32f) continue
+                        val f = 0.40f + 0.40f * rnd.nextFloat()
                         val bx = cx + (nx - cx) * f
                         val by = cy + (ny - cy) * f
-                        val side = if (rnd.nextBoolean()) 1.0 else -1.0
-                        val ba = curA + side * Math.toRadians(28.0 + rnd.nextFloat() * 24.0)
-                        val bl = segLen * (0.32f + 0.28f * rnd.nextFloat())
-                        lineP.strokeWidth = 0.36f * d
-                        lineP.color = ((alpha * 0.65f).toInt() shl 24) or 0xD8ECFF
+                        val ba = curA + side * Math.toRadians(48.0 + rnd.nextFloat() * 16.0)
+                        val bl = segLen * (0.34f + 0.24f * rnd.nextFloat())
+                        lineP.strokeWidth = 0.28f * d
+                        lineP.color = ((alpha * 0.62f).toInt() shl 24) or 0xCFE8FF
                         c.drawLine(bx, by, bx + Math.cos(ba).toFloat() * bl, by + Math.sin(ba).toFloat() * bl, lineP)
                     }
                     cx = nx; cy = ny
-                    curA += (rnd.nextFloat() - 0.5f) * 0.26
+                    curA += (rnd.nextFloat() - 0.5f) * 0.22
                 }
             }
 
-            // 4. Tiny 4-point ice crystal glints near the corner
-            val glintP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeCap = Paint.Cap.ROUND
-            }
-            for (i in 0 until 7) {
-                val gx = wf - (4f + rnd.nextFloat() * 40f) * d
-                val gy = (3f + rnd.nextFloat() * 22f) * d
-                val r = (1.5f + rnd.nextFloat() * 1.9f) * d
-                val ga = (95 + rnd.nextInt(115)).coerceIn(80, 215)
-                glintP.strokeWidth = 0.52f * d
-                glintP.color = (ga shl 24) or 0xFFFFFF
-                c.drawLine(gx - r, gy, gx + r, gy, glintP)
-                c.drawLine(gx, gy - r, gx, gy + r, glintP)
+            // 4. Soft pinpoint ice reflections (halo + bright core, zero clunky '+' crosses)
+            val glowP = Paint(Paint.ANTI_ALIAS_FLAG)
+            for (i in 0 until 6) {
+                val gx = wf - (4f + rnd.nextFloat() * 30f) * d
+                val gy = (3f + rnd.nextFloat() * 15f) * d
+                val hr = (1.6f + rnd.nextFloat() * 1.4f) * d
+                glowP.shader = RadialGradient(
+                    gx, gy, hr,
+                    intArrayOf(0xB8FFFFFF.toInt(), 0x40D0EAFF.toInt(), 0x00D0EAFF),
+                    floatArrayOf(0f, 0.42f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                c.drawCircle(gx, gy, hr, glowP)
             }
 
             cachedD = d
@@ -357,7 +360,6 @@ class MainActivity : Activity() {
             val h = src.height
             val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val c = Canvas(out)
-            // Step 1: draw opaque rounded mask onto transparent `out` (outside the corner arc stays alpha 0)
             val maskP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
             val r = radiusPx
             val maskPath = Path().apply {
@@ -368,7 +370,6 @@ class MainActivity : Activity() {
                 )
             }
             c.drawPath(maskPath, maskP)
-            // Step 2: composite full `src` with SRC_IN so every pixel outside the rounded arc is cleared to 0
             val srcP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
             }
@@ -378,80 +379,389 @@ class MainActivity : Activity() {
         }
     }
 
-    // Precomputed wind-sculpted 3D snow drift geometry + paints (rebuilt only on size change -> 0 alloc onDraw)
+    // Pre-baked tiny GPU-friendly snowflake sprites (<28 KB total RAM, drawn as fast HWUI textured quads)
+    private object SnowSpriteAtlas {
+        private var cachedD = 0f
+        var softDot: Bitmap? = null
+        var crispFlake: Bitmap? = null
+        var hexDendrite: Bitmap? = null
+        var hexStar: Bitmap? = null
+        var hexPlate: Bitmap? = null
+        var bokehPuff: Bitmap? = null
+
+        fun ensure(d: Float) {
+            if (softDot != null && !softDot!!.isRecycled && Math.abs(cachedD - d) < 0.01f) return
+            cachedD = d
+
+            fun makeRadial(sz: Int, colors: IntArray, stops: FloatArray): Bitmap {
+                val b = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+                val c = Canvas(b)
+                val r = sz * 0.5f
+                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = RadialGradient(r, r, r, colors, stops, Shader.TileMode.CLAMP)
+                }
+                c.drawCircle(r, r, r, p)
+                return b
+            }
+
+            fun bakeGlow(cc: Canvas, cr: Float, peakA: Int) {
+                val auraP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = RadialGradient(
+                        cr, cr, cr,
+                        intArrayOf((peakA shl 24) or 0xDCF0FF, ((peakA / 3) shl 24) or 0xA8D4FA, 0x00A8D4FA),
+                        floatArrayOf(0f, 0.52f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+                cc.drawCircle(cr, cr, cr, auraP)
+            }
+
+            // 1. Far dreamy soft snow dot (16px)
+            softDot = makeRadial(
+                16,
+                intArrayOf(0xF0EEF7FF.toInt(), 0x70CBE4FF.toInt(), 0x00CBE4FF),
+                floatArrayOf(0f, 0.45f, 1f)
+            )
+
+            // 2. Mid luminous snow flake with soft icy aura (22px)
+            crispFlake = makeRadial(
+                22,
+                intArrayOf(0xFFFFFFFF.toInt(), 0xDCE8F6FF.toInt(), 0x38B6DAFF.toInt(), 0x00B6DAFF),
+                floatArrayOf(0f, 0.34f, 0.65f, 1f)
+            )
+
+            // 3A. Classic Stellar Dendrite (36px: 6 main arms + 2-tier 60° crystalline ferns + hexagonal core)
+            run {
+                val cs = 36
+                val cb = Bitmap.createBitmap(cs, cs, Bitmap.Config.ARGB_8888)
+                val cc = Canvas(cb)
+                val cr = cs * 0.5f
+                bakeGlow(cc, cr, 0x48)
+                val armP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = 0xF5F6FCFF.toInt()
+                    style = Paint.Style.STROKE
+                    strokeCap = Paint.Cap.ROUND
+                    strokeWidth = 1.45f
+                }
+                val twigP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = 0xE6E4F4FF.toInt()
+                    style = Paint.Style.STROKE
+                    strokeCap = Paint.Cap.ROUND
+                    strokeWidth = 1.05f
+                }
+                val armR = cr * 0.80f
+                val hexPath = Path()
+                for (i in 0 until 6) {
+                    val a = Math.toRadians(i * 60.0)
+                    val cos = Math.cos(a).toFloat()
+                    val sin = Math.sin(a).toFloat()
+                    cc.drawLine(cr, cr, cr + cos * armR, cr + sin * armR, armP)
+                    val hx = cr + cos * (armR * 0.24f)
+                    val hy = cr + sin * (armR * 0.24f)
+                    if (i == 0) hexPath.moveTo(hx, hy) else hexPath.lineTo(hx, hy)
+                    // Inner long pair + outer shorter pair of 60° crystal branches
+                    for ((pos, len) in arrayOf(0.46f to 0.34f, 0.72f to 0.22f)) {
+                        val bx = cr + cos * armR * pos
+                        val by = cr + sin * armR * pos
+                        val bl = armR * len
+                        for (sign in intArrayOf(-1, 1)) {
+                            val ba = a + sign * Math.toRadians(56.0)
+                            cc.drawLine(bx, by, bx + Math.cos(ba).toFloat() * bl, by + Math.sin(ba).toFloat() * bl, twigP)
+                        }
+                    }
+                }
+                hexPath.close()
+                cc.drawPath(hexPath, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xD8FFFFFF.toInt() })
+                hexDendrite = cb
+            }
+
+            // 3B. Ornate Frost Star (36px: inner hexagonal web + 6 arms with diamond tips + 6 delicate inter-rays)
+            run {
+                val cs = 36
+                val cb = Bitmap.createBitmap(cs, cs, Bitmap.Config.ARGB_8888)
+                val cc = Canvas(cb)
+                val cr = cs * 0.5f
+                bakeGlow(cc, cr, 0x52)
+                val mainP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = 0xF5F8FDFF.toInt()
+                    style = Paint.Style.STROKE
+                    strokeCap = Paint.Cap.ROUND
+                    strokeWidth = 1.35f
+                }
+                val fineP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = 0xCCDAEFFF.toInt()
+                    style = Paint.Style.STROKE
+                    strokeCap = Paint.Cap.ROUND
+                    strokeWidth = 0.95f
+                }
+                val armR = cr * 0.78f
+                val webR = armR * 0.44f
+                val webPath = Path()
+                for (i in 0 until 6) {
+                    val a = Math.toRadians(i * 60.0)
+                    val cos = Math.cos(a).toFloat()
+                    val sin = Math.sin(a).toFloat()
+                    cc.drawLine(cr, cr, cr + cos * armR, cr + sin * armR, mainP)
+                    val wx = cr + cos * webR
+                    val wy = cr + sin * webR
+                    if (i == 0) webPath.moveTo(wx, wy) else webPath.lineTo(wx, wy)
+                    // Small diamond tip flare near end of each arm
+                    val tx = cr + cos * (armR * 0.74f)
+                    val ty = cr + sin * (armR * 0.74f)
+                    for (sign in intArrayOf(-1, 1)) {
+                        val ba = a + sign * Math.toRadians(45.0)
+                        cc.drawLine(tx, ty, tx + Math.cos(ba).toFloat() * (armR * 0.22f), ty + Math.sin(ba).toFloat() * (armR * 0.22f), fineP)
+                    }
+                    // Delicate shorter inter-ray halfway between main arms
+                    val ia = a + Math.toRadians(30.0)
+                    cc.drawLine(cr, cr, cr + Math.cos(ia).toFloat() * (armR * 0.50f), cr + Math.sin(ia).toFloat() * (armR * 0.50f), fineP)
+                }
+                webPath.close()
+                cc.drawPath(webPath, fineP)
+                cc.drawCircle(cr, cr, 2.0f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() })
+                hexStar = cb
+            }
+
+            // 3C. Faceted Hexagonal Ice Plate (32px: crisp glowing 6-sided crystal ring + corner needles)
+            run {
+                val cs = 32
+                val cb = Bitmap.createBitmap(cs, cs, Bitmap.Config.ARGB_8888)
+                val cc = Canvas(cb)
+                val cr = cs * 0.5f
+                bakeGlow(cc, cr, 0x56)
+                val ringP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = 0xECF0F8FF.toInt()
+                    style = Paint.Style.STROKE
+                    strokeJoin = Paint.Join.ROUND
+                    strokeCap = Paint.Cap.ROUND
+                    strokeWidth = 1.45f
+                }
+                val plateFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x38DCEEFF }
+                val outerR = cr * 0.74f
+                val plateR = cr * 0.44f
+                val hex = Path()
+                for (i in 0 until 6) {
+                    val a = Math.toRadians(i * 60.0)
+                    val cos = Math.cos(a).toFloat()
+                    val sin = Math.sin(a).toFloat()
+                    val px = cr + cos * plateR
+                    val py = cr + sin * plateR
+                    if (i == 0) hex.moveTo(px, py) else hex.lineTo(px, py)
+                    cc.drawLine(px, py, cr + cos * outerR, cr + sin * outerR, ringP)
+                }
+                hex.close()
+                cc.drawPath(hex, plateFill)
+                cc.drawPath(hex, ringP)
+                cc.drawCircle(cr, cr, 1.7f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF0FFFFFF.toInt() })
+                hexPlate = cb
+            }
+
+            // 4. Out-of-focus foreground cinema bokeh puff (32px)
+            bokehPuff = makeRadial(
+                32,
+                intArrayOf(0xC8EAF6FF.toInt(), 0x70C6E2FF.toInt(), 0x1CA8D2FA, 0x00A8D2FA),
+                floatArrayOf(0f, 0.42f, 0.76f, 1f)
+            )
+        }
+    }
+
+    // Pre-baked misty aurora vertical-curtain strips deformed smoothly via Canvas.drawBitmapMesh() (2 GPU calls, 0 alloc)
+    private object AuroraAtlas {
+        var curtainGreen: Bitmap? = null
+        var curtainTeal: Bitmap? = null
+
+        fun ensure() {
+            if (curtainGreen != null && !curtainGreen!!.isRecycled && curtainTeal != null && !curtainTeal!!.isRecycled) return
+
+            fun bakeCurtain(seed: Long, colBot: Int, colMid: Int, colTop: Int): Bitmap {
+                val w = 192
+                val h = 96
+                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val c = Canvas(bmp)
+                val wf = w.toFloat()
+                val hf = h.toFloat()
+                val rnd = java.util.Random(seed)
+                val p = Paint(Paint.ANTI_ALIAS_FLAG)
+
+                // 1. Soft misty horizontal veil so the curtain glows smoothly between rays
+                p.shader = LinearGradient(
+                    0f, hf, 0f, 0f,
+                    intArrayOf(
+                        0x00000000,
+                        (0x52 shl 24) or colBot,
+                        (0x36 shl 24) or colMid,
+                        (0x16 shl 24) or colTop,
+                        0x00000000
+                    ),
+                    floatArrayOf(0f, 0.22f, 0.50f, 0.78f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                c.drawRect(0f, 0f, wf, hf, p)
+
+                // 2. Fine overlapping vertical glowing aurora rays (brightest green near lower edge, misty upward fade)
+                val rays = 44
+                val rect = RectF()
+                for (i in 0 until rays) {
+                    val u = (i + 0.5f) / rays
+                    val rx = u * wf + (rnd.nextFloat() - 0.5f) * 4.5f
+                    val rw = 5f + rnd.nextFloat() * 10f
+                    val botY = hf * (0.94f - rnd.nextFloat() * 0.14f)
+                    val topY = hf * (0.04f + rnd.nextFloat() * 0.24f)
+                    val aBot = (42 + rnd.nextInt(58)).coerceIn(36, 108)
+                    val aMid = (aBot * 0.68f).toInt()
+                    val aTop = (aBot * 0.26f).toInt()
+                    p.shader = LinearGradient(
+                        rx, botY, rx, topY,
+                        intArrayOf(
+                            0x00000000,
+                            (aBot shl 24) or colBot,
+                            (aMid shl 24) or colMid,
+                            (aTop shl 24) or colTop,
+                            0x00000000
+                        ),
+                        floatArrayOf(0f, 0.18f, 0.48f, 0.78f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                    rect.set(rx - rw * 0.5f, topY, rx + rw * 0.5f, botY)
+                    c.drawRoundRect(rect, rw * 0.5f, rw * 0.5f, p)
+                }
+                return bmp
+            }
+
+            // Primary curtain: vivid natural aurora emerald-green lower ribbon -> arctic teal-cyan -> cold sapphire mist
+            curtainGreen = bakeCurtain(701L, 0x32F596, 0x20D6B8, 0x2E74E8)
+            // Secondary curtain: luminous jade-green -> glacial sky-cyan -> whisper twilight violet mist
+            curtainTeal = bakeCurtain(919L, 0x3EE8A8, 0x30AEE8, 0x7E68F2)
+        }
+    }
+
+    // Precomputed wind-sculpted 3D snow drift geometry + volumetric paints (rebuilt only on size change -> 0 alloc onDraw)
     private class SnowDriftCache {
         private val body = Path()
-        private val topLine = Path()
-        private val shadowP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val crestLine = Path()
+        private val ridgeBody = Path()
+        private val shadowWideP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val shadowTightP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val ridgeP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
+        private val glintP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val glintX = FloatArray(3)
+        private val glintY = FloatArray(3)
+        private val glintR = FloatArray(3)
+        private var glintCount = 0
         private var ready = false
-        private var shadowDy = 0f
+        private var shadowDy1 = 0f
+        private var shadowDy2 = 0f
         private var drawShadow = true
 
         fun build(
             left: Float, right: Float, baseY: Float, maxH: Float,
             edgeR: Float, seed: Int, d: Float,
-            dip: Float = 1.6f * d, withShadow: Boolean = true, bodyAlpha: Int = 255
+            dip: Float = 1.4f * d, withShadow: Boolean = true, bodyAlpha: Int = 255
         ) {
             val w = right - left
             if (w <= 4f || maxH <= 0.5f) { ready = false; return }
-            val s1 = (seed * 1.37f) % 6.283f
-            val s2 = (seed * 2.91f + 1.1f) % 6.283f
-            val s3 = (seed * 4.73f + 2.4f) % 6.283f
-            val s4 = (seed * 7.19f + 0.7f) % 6.283f
-            val steps = Math.max(22, (w / Math.max(2.5f, 2.2f * d)).toInt().coerceAtMost(160))
+            val s1 = (seed * 1.43f) % 6.283f
+            val s2 = (seed * 2.87f + 0.9f) % 6.283f
+            val s3 = (seed * 4.61f + 2.2f) % 6.283f
+            val s4 = (seed * 7.31f + 0.5f) % 6.283f
+            val steps = Math.max(24, (w / Math.max(2.4f, 2.0f * d)).toInt().coerceAtMost(160))
             val xs = FloatArray(steps + 1)
             val topYs = FloatArray(steps + 1)
+            val midYs = FloatArray(steps + 1)
             val botYs = FloatArray(steps + 1)
-            val effEdge = Math.min(edgeR, w * 0.24f)
+            val effEdge = Math.min(edgeR, w * 0.28f)
+            // Natural asymmetric windward mound bias (one side slightly deeper than the other)
+            val windBias = if ((seed and 1) == 0) 0.32f else 0.68f
 
             for (i in 0..steps) {
                 val u = i.toFloat() / steps
                 val x = left + u * w
                 val distE = Math.min(x - left, right - x)
                 val taper = if (effEdge > 0.5f && distE < effEdge) {
-                    Math.sin((distE / effEdge) * (Math.PI / 2.0)).toFloat()
+                    val t = distE / effEdge
+                    t * t * (3f - 2f * t) // smoothstep taper: silky thin edge instead of blunt cap
                 } else 1f
-                val wave = 0.54f +
-                        0.22f * Math.sin((u * 2.4f * Math.PI + s1).toDouble()).toFloat() +
-                        0.14f * Math.sin((u * 5.7f * Math.PI + s2).toDouble()).toFloat() +
-                        0.07f * Math.sin((u * 11.3f * Math.PI + s3).toDouble()).toFloat() +
-                        0.04f * Math.sin((u * 18.9f * Math.PI + s4).toDouble()).toFloat()
-                val h = maxH * wave.coerceIn(0.32f, 1.0f) * taper
-                val bWave = dip * (0.45f + 0.55f * Math.sin((u * 4.3f * Math.PI + s2).toDouble()).toFloat()) * taper
+                val mound = 0.62f + 0.38f * Math.exp(-((u - windBias) * (u - windBias) / 0.16).toDouble()).toFloat()
+                val wave = 0.42f +
+                        0.26f * Math.sin((u * 2.1f * Math.PI + s1).toDouble()).toFloat() +
+                        0.16f * Math.sin((u * 4.9f * Math.PI + s2).toDouble()).toFloat() +
+                        0.08f * Math.sin((u * 9.7f * Math.PI + s3).toDouble()).toFloat() +
+                        0.03f * Math.sin((u * 16.5f * Math.PI + s4).toDouble()).toFloat()
+                val h = maxH * (wave * mound).coerceIn(0.16f, 1.0f) * taper
+                val bWave = dip * (0.35f + 0.65f * Math.sin((u * 3.8f * Math.PI + s2).toDouble()).toFloat()) * taper
                 xs[i] = x
                 topYs[i] = baseY - h
+                midYs[i] = baseY - h * 0.44f
                 botYs[i] = baseY + bWave
             }
 
             body.reset()
-            topLine.reset()
+            crestLine.reset()
+            ridgeBody.reset()
             body.moveTo(xs[0], baseY)
-            topLine.moveTo(xs[0], topYs[0])
+            crestLine.moveTo(xs[0], topYs[0])
+            ridgeBody.moveTo(xs[0], baseY)
             for (i in 0..steps) {
                 body.lineTo(xs[i], topYs[i])
-                if (i > 0) topLine.lineTo(xs[i], topYs[i])
+                ridgeBody.lineTo(xs[i], topYs[i])
+                if (i > 0) crestLine.lineTo(xs[i], topYs[i])
             }
-            for (i in steps downTo 0) body.lineTo(xs[i], botYs[i])
+            for (i in steps downTo 0) {
+                body.lineTo(xs[i], botYs[i])
+                ridgeBody.lineTo(xs[i], midYs[i])
+            }
             body.close()
+            ridgeBody.close()
+
+            // Pick up to 3 natural peak points for tiny moonlight ice glints
+            glintCount = 0
+            val picks = intArrayOf(steps / 5, (steps * 52) / 100, (steps * 80) / 100)
+            for (pi in picks) {
+                if (pi in 2 until steps - 2 && baseY - topYs[pi] > maxH * 0.42f && glintCount < 3) {
+                    glintX[glintCount] = xs[pi]
+                    glintY[glintCount] = topYs[pi] + 0.8f * d
+                    glintR[glintCount] = (0.75f + (glintCount % 2) * 0.30f) * d
+                    glintCount++
+                }
+            }
 
             drawShadow = withShadow
-            shadowDy = 1.5f * d
-            shadowP.color = ((0x48 * bodyAlpha / 255) shl 24) or 0x000712
+            shadowDy1 = 2.0f * d
+            shadowDy2 = 1.0f * d
+            shadowWideP.color = ((0x22 * bodyAlpha / 255) shl 24) or 0x020814
+            shadowTightP.color = ((0x3A * bodyAlpha / 255) shl 24) or 0x040B1A
+
+            // Volumetric 3-stop arctic snow shading: bright moonlit crown -> icy blue shadow underside
             fillP.alpha = bodyAlpha
             fillP.shader = LinearGradient(
                 0f, baseY - maxH, 0f, baseY + dip,
-                intArrayOf(0xFFF7FBFF.toInt(), 0xFFE2EFFD.toInt(), 0xFFB8D2EB.toInt()),
-                floatArrayOf(0f, 0.55f, 1f),
+                intArrayOf(0xFFF6FBFF.toInt(), 0xFFD9ECFF.toInt(), 0xFF9EBFDF.toInt()),
+                floatArrayOf(0f, 0.56f, 1f),
                 Shader.TileMode.CLAMP
             )
+            // Soft bright moonlit top pillow highlight
+            ridgeP.alpha = (bodyAlpha * 0.72f).toInt()
+            ridgeP.shader = LinearGradient(
+                0f, baseY - maxH, 0f, baseY,
+                intArrayOf(0xFFFFFFFF.toInt(), 0x00FFFFFF),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            // Specular edge rim fades gracefully to 0 at left and right tips
             rimP.strokeWidth = 0.85f * d
-            rimP.color = ((0xDE * bodyAlpha / 255) shl 24) or 0xFFFFFF
+            rimP.shader = LinearGradient(
+                left, 0f, right, 0f,
+                intArrayOf(0x00FFFFFF, ((0xEC * bodyAlpha / 255) shl 24) or 0xFFFFFF, ((0xEC * bodyAlpha / 255) shl 24) or 0xFFFFFF, 0x00FFFFFF),
+                floatArrayOf(0f, 0.14f, 0.86f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            glintP.color = ((0xD8 * bodyAlpha / 255) shl 24) or 0xFFFFFF
             ready = true
         }
 
@@ -459,16 +769,24 @@ class MainActivity : Activity() {
             if (!ready) return
             if (drawShadow) {
                 c.save()
-                c.translate(0f, shadowDy)
-                c.drawPath(body, shadowP)
+                c.translate(0f, shadowDy1)
+                c.drawPath(body, shadowWideP)
+                c.restore()
+                c.save()
+                c.translate(0f, shadowDy2)
+                c.drawPath(body, shadowTightP)
                 c.restore()
             }
             c.drawPath(body, fillP)
-            c.drawPath(topLine, rimP)
+            c.drawPath(ridgeBody, ridgeP)
+            c.drawPath(crestLine, rimP)
+            for (i in 0 until glintCount) {
+                c.drawCircle(glintX[i], glintY[i], glintR[i], glintP)
+            }
         }
     }
 
-    // Draws pre-rounded frost corners and subtle frosted-glass rim with ZERO Canvas.clipPath() per draw (0 alloc)
+    // Draws pre-rounded frost corners, cold glass rim and subtle moonlit top-edge sheen with ZERO Canvas.clipPath() (0 alloc)
     private inner class WinterOverlayDrawable(
         private val radius: Float,
         private val topOnly: Boolean = false,
@@ -481,9 +799,13 @@ class MainActivity : Activity() {
         private val dst2 = RectF()
         private val bmpP = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val sheenP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         private val a1 = (frostAlpha * 255f).toInt().coerceIn(0, 255)
-        private val a2 = (frostAlpha * (if (topOnly) 0.58f else 0.68f) * 255f).toInt().coerceIn(0, 255)
+        private val a2 = (frostAlpha * (if (topOnly) 0.54f else 0.62f) * 255f).toInt().coerceIn(0, 255)
         private var cachedFrost: Bitmap? = null
+        private var sheenX1 = 0f
+        private var sheenX2 = 0f
+        private var sheenY = 0f
         private var lastW = -1
         private var lastH = -1
 
@@ -498,11 +820,11 @@ class MainActivity : Activity() {
                 dst2.set(-fw, 0f, 0f, fh)
             }
             if (drawRim) {
-                rimP.strokeWidth = 1f * d
+                rimP.strokeWidth = 0.95f * d
                 rimP.shader = LinearGradient(
                     0f, 0f, 0f, h,
-                    intArrayOf(0x4ADCF0FF.toInt(), 0x1A90BBE8.toInt(), 0x26B8DCFF.toInt()),
-                    floatArrayOf(0f, 0.5f, 1f),
+                    intArrayOf(0x3EE0F2FF.toInt(), 0x1288B4E0.toInt(), 0x22ACD4FA.toInt()),
+                    floatArrayOf(0f, 0.52f, 1f),
                     Shader.TileMode.CLAMP
                 )
                 val ins = rimP.strokeWidth * 0.5f
@@ -511,6 +833,18 @@ class MainActivity : Activity() {
                     rimPath.reset()
                     rimPath.addRoundRect(rimRect, floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f), Path.Direction.CW)
                 }
+                // Whisper-thin specular glass catchlight along the top horizontal edge
+                val pad = Math.min(radius + 4f * d, w * 0.25f)
+                sheenX1 = pad
+                sheenX2 = w - pad
+                sheenY = 1.0f * d
+                sheenP.strokeWidth = 0.85f * d
+                sheenP.shader = LinearGradient(
+                    sheenX1, 0f, sheenX2, 0f,
+                    intArrayOf(0x00FFFFFF, 0x36EAF6FF, 0x48FFFFFF, 0x26D4ECFF, 0x00FFFFFF),
+                    floatArrayOf(0f, 0.28f, 0.54f, 0.80f, 1f),
+                    Shader.TileMode.CLAMP
+                )
             }
         }
 
@@ -526,7 +860,6 @@ class MainActivity : Activity() {
             c.save()
             c.translate(bounds.left.toFloat(), bounds.top.toFloat())
 
-            // Crystalline frost in top-right (and bottom-left on cards, or top-left on sheets) — pre-rounded, 0 clipPath
             if (frostAlpha > 0.01f) {
                 val frost = cachedFrost ?: FrostAtlas.corner(resources.displayMetrics.density, radius).also { cachedFrost = it }
                 bmpP.alpha = a1
@@ -548,10 +881,10 @@ class MainActivity : Activity() {
                 }
             }
 
-            // Subtle frosted-glass rim
             if (drawRim) {
                 if (topOnly) c.drawPath(rimPath, rimP)
                 else c.drawRoundRect(rimRect, radius, radius, rimP)
+                if (sheenX2 > sheenX1 + 8f) c.drawLine(sheenX1, sheenY, sheenX2, sheenY, sheenP)
             }
             c.restore()
         }
@@ -563,11 +896,11 @@ class MainActivity : Activity() {
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
-    // Antigravity-style protruding organic snow cap resting on the top edge of a card (precomputed, 0 alloc onDraw)
+    // Wind-sculpted organic snow pillow resting on the top edge of a card (precomputed, 0 alloc onDraw)
     private inner class SnowCapView(
         private val seed: Int,
         private val insetDp: Int = 9,
-        private val maxHDp: Float = 5.2f
+        private val maxHDp: Float = 5.4f
     ) : View(this@MainActivity) {
         private val drift = SnowDriftCache()
 
@@ -581,17 +914,17 @@ class MainActivity : Activity() {
             if (w <= 0 || h <= 0) return
             val d = resources.displayMetrics.density
             val ins = insetDp * d
-            val mh = Math.min(maxHDp * d, h - 2.2f * d)
-            drift.build(ins, w - ins, h - 1.8f * d, mh, 15f * d, seed, d, dip = 1.2f * d, withShadow = true, bodyAlpha = 250)
+            val mh = Math.min(maxHDp * d, h - 2.0f * d)
+            drift.build(ins, w - ins, h - 1.6f * d, mh, 18f * d, seed, d, dip = 1.1f * d, withShadow = true, bodyAlpha = 248)
         }
 
         override fun onDraw(c: Canvas) = drift.draw(c)
     }
 
-    // Full-width layered Antigravity-style snow drift crowning the bottom navigation bar (precomputed, 0 alloc onDraw)
+    // Full-width layered Nordic snow drift crowning the bottom navigation bar (precomputed, 0 alloc onDraw)
     private inner class NavSnowDriftView : View(this@MainActivity) {
-        private val barFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF0B0E15.toInt() }
-        private val backFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x569AC0E6 }
+        private val barFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF0A0F1A.toInt() }
+        private val backFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val backP = Path()
         private val drift = SnowDriftCache()
         private var barTop = 0f
@@ -609,20 +942,26 @@ class MainActivity : Activity() {
             val baseY = h - 2.2f * d
             barTop = baseY - 0.5f * d
 
-            val steps = Math.max(22, (wf / (2.8f * d)).toInt().coerceAtMost(140))
+            val steps = Math.max(24, (wf / (2.6f * d)).toInt().coerceAtMost(140))
             backP.reset()
             backP.moveTo(0f, baseY + d)
             for (i in 0..steps) {
                 val u = i.toFloat() / steps
-                val wave = 0.52f +
-                        0.26f * Math.sin((u * 3.1f * Math.PI + 1.7f).toDouble()).toFloat() +
-                        0.15f * Math.sin((u * 7.4f * Math.PI + 0.4f).toDouble()).toFloat()
-                backP.lineTo(u * wf, baseY - (6.8f * d) * wave.coerceIn(0.3f, 1f))
+                val wave = 0.46f +
+                        0.28f * Math.sin((u * 2.7f * Math.PI + 1.5f).toDouble()).toFloat() +
+                        0.16f * Math.sin((u * 6.3f * Math.PI + 0.6f).toDouble()).toFloat()
+                backP.lineTo(u * wf, baseY - (7.4f * d) * wave.coerceIn(0.24f, 1f))
             }
             backP.lineTo(wf, baseY + d)
             backP.close()
+            backFill.shader = LinearGradient(
+                0f, baseY - 7.5f * d, 0f, baseY + d,
+                intArrayOf(0x64B4D6F6, 0x266A94BE),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP
+            )
 
-            drift.build(0f, wf, baseY, 7.2f * d, 6f * d, 25, d, dip = 1.6f * d, withShadow = true, bodyAlpha = 255)
+            drift.build(0f, wf, baseY, 7.6f * d, 8f * d, 25, d, dip = 1.5f * d, withShadow = true, bodyAlpha = 255)
         }
 
         override fun onDraw(c: Canvas) {
@@ -635,31 +974,100 @@ class MainActivity : Activity() {
         }
     }
 
-    // Static dark winter night sky gradient for the root frame (drawn only when needed, 0 per-frame overdraw)
+    // Pre-baked TPDF-dithered Nordic winter night sky with whisper-subtle glacial aurora mist (1 GPU blit, 0 banding, 0 per-frame shader cost)
     private inner class WinterSkyDrawable : Drawable() {
         private val bgP = Paint().apply { color = BG }
-        private val skyP = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val bmpP = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val dst = RectF()
+        private var cachedSky: Bitmap? = null
         private var skyH = 0f
+        private var lastW = -1
         private var lastH = -1
         private var lastTop = -1
 
+        private fun bakeSky(vw: Int, sh: Float) {
+            val bw = Math.min(vw, 440).coerceAtLeast(160)
+            val bh = ((sh / vw.coerceAtLeast(1)) * bw).toInt().coerceIn(100, 380)
+            val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            val wf = bw.toFloat()
+            val hf = bh.toFloat()
+
+            // 1. Deep Nordic midnight zenith -> pure OLED dark base
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.shader = LinearGradient(
+                0f, 0f, 0f, hf,
+                intArrayOf(0xFF0B1629.toInt(), 0xFF091120.toInt(), 0xFF070A11.toInt(), BG),
+                floatArrayOf(0f, 0.34f, 0.72f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawRect(0f, 0f, wf, hf, p)
+
+            // 2. Whisper-subtle moonlight cold sapphire wash in upper-right sky
+            c.save()
+            c.scale(1.35f, 0.78f, wf * 0.84f, hf * 0.14f)
+            p.shader = RadialGradient(
+                wf * 0.84f, hf * 0.14f, wf * 0.68f,
+                intArrayOf(0x283A76B8, 0x12265088, 0x00162E50),
+                floatArrayOf(0f, 0.48f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(wf * 0.84f, hf * 0.14f, wf * 0.68f, p)
+            c.restore()
+
+            // 3. Restrained, editorial glacial aurora ribbon (muted arctic teal-ice, zero neon slop)
+            c.save()
+            c.rotate(-11f, wf * 0.42f, hf * 0.24f)
+            c.scale(1.9f, 0.42f, wf * 0.42f, hf * 0.24f)
+            p.shader = RadialGradient(
+                wf * 0.42f, hf * 0.24f, wf * 0.46f,
+                intArrayOf(0x1C34B8A8, 0x0E2A82AA, 0x001A4A6E),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(wf * 0.42f, hf * 0.24f, wf * 0.46f, p)
+            c.restore()
+
+            // 4. Fine 1-LSB TPDF dither so OLED displays have zero horizontal banding in dark blues
+            val px = IntArray(bw * bh)
+            bmp.getPixels(px, 0, bw, 0, 0, bw, bh)
+            var seed = 0x51C39B2D
+            for (i in px.indices) {
+                seed = seed * 1664525 + 1013904223
+                val t1 = ((seed ushr 16) and 0xFF)
+                seed = seed * 1664525 + 1013904223
+                val t2 = ((seed ushr 16) and 0xFF)
+                val dth = (t1 - t2) shr 8 // -1, 0, or +1 triangular dither
+                if (dth != 0) {
+                    val col = px[i]
+                    val r = ((col ushr 16) and 0xFF) + dth
+                    val g = ((col ushr 8) and 0xFF) + dth
+                    val b = (col and 0xFF) + dth
+                    px[i] = (0xFF shl 24) or
+                            (r.coerceIn(0, 255) shl 16) or
+                            (g.coerceIn(0, 255) shl 8) or
+                            b.coerceIn(0, 255)
+                }
+            }
+            bmp.setPixels(px, 0, bw, 0, 0, bw, bh)
+            cachedSky?.recycle()
+            cachedSky = bmp
+        }
+
         override fun draw(c: Canvas) {
-            val w = bounds.width().toFloat()
-            val h = bounds.height().toFloat()
-            if (w <= 0f || h <= 0f) return
-            if (bounds.height() != lastH || insetTop != lastTop) {
-                lastH = bounds.height()
+            val w = bounds.width()
+            val h = bounds.height()
+            if (w <= 0 || h <= 0) return
+            if (w != lastW || h != lastH || insetTop != lastTop) {
+                lastW = w
+                lastH = h
                 lastTop = insetTop
-                skyH = Math.min(h, 270f * resources.displayMetrics.density + insetTop)
-                skyP.shader = LinearGradient(
-                    0f, 0f, 0f, skyH,
-                    intArrayOf(0xFF0E1728.toInt(), 0xFF090E18.toInt(), 0x00070708),
-                    floatArrayOf(0f, 0.46f, 1f),
-                    Shader.TileMode.CLAMP
-                )
+                skyH = Math.min(h.toFloat(), 300f * resources.displayMetrics.density + insetTop)
+                bakeSky(w, skyH)
+                dst.set(bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), bounds.top + skyH)
             }
             c.drawRect(bounds, bgP)
-            c.drawRect(bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), bounds.top + skyH, skyP)
+            cachedSky?.let { if (!it.isRecycled) c.drawBitmap(it, null, dst, bmpP) }
         }
 
         override fun setAlpha(a: Int) {}
@@ -669,23 +1077,27 @@ class MainActivity : Activity() {
         override fun getOpacity(): Int = PixelFormat.OPAQUE
     }
 
-    // Precomputed 256-entry sine lookup table for 0-trig snowfall animation
+    // Precomputed 256-entry sine/cosine lookup table for 0-trig snowfall animation
     private val SIN_LUT = FloatArray(256) { i -> Math.sin(i * (2.0 * Math.PI / 256.0)).toFloat() }
     private val RAD_TO_LUT = (256.0 / (2.0 * Math.PI)).toFloat()
     private fun fastSin(rad: Float): Float = SIN_LUT[(rad * RAD_TO_LUT).toInt() and 255]
 
-    // Lightweight multi-layer gently drifting snowfall (capped at 60fps on 120Hz screens, 0 CPU when paused or off)
+    // Ultra-lightweight sprite-based Nordic snowfall: soft bokeh + 3 ornate tumbling crystal designs + gentle breeze + Heavy Snowfall mode (0 alloc, 0 trig, 0 mesh overhead)
     private inner class WinterSnowView(private val fg: Boolean) : View(this@MainActivity) {
-        private val count = if (fg) 9 else 42
-        private val x = FloatArray(count)
-        private val y = FloatArray(count)
-        private val r = FloatArray(count)
-        private val vy = FloatArray(count)
-        private val swayAmp = FloatArray(count)
-        private val swaySpd = FloatArray(count)
-        private val phase = FloatArray(count)
-        private val baseA = FloatArray(count)
-        private val layer = IntArray(count) // 0 = far, 1 = mid, 2 = near soft halo
+        private val maxCount = if (fg) 16 else 104
+        private val normalCount = if (fg) 9 else 48
+        private val x = FloatArray(maxCount)
+        private val y = FloatArray(maxCount)
+        private val sz = FloatArray(maxCount)
+        private val vy = FloatArray(maxCount)
+        private val vxMul = FloatArray(maxCount)
+        private val swayAmp = FloatArray(maxCount)
+        private val swaySpd = FloatArray(maxCount)
+        private val phase = FloatArray(maxCount)
+        private val rot = FloatArray(maxCount)
+        private val rotSpd = FloatArray(maxCount)
+        private val baseA = FloatArray(maxCount)
+        private val kind = IntArray(maxCount) // 0 = far soft dot, 1 = mid crisp flake, 2 = tumbling ornate crystal, 3 = fg bokeh puff
 
         private val starCount = if (fg) 0 else 16
         private val sx = FloatArray(starCount)
@@ -694,12 +1106,25 @@ class MainActivity : Activity() {
         private val sp = FloatArray(starCount)
         private val ss = FloatArray(starCount)
 
-        private val flakeP = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val haloP = Paint(Paint.ANTI_ALIAS_FLAG)
+        // Pre-allocated 14x2 vertex mesh buffers for silky undulating northern lights (0 allocation per frame)
+        private val aurCols = 14
+        private val aurRows = 2
+        private val aurVerts = FloatArray((aurCols + 1) * (aurRows + 1) * 2)
+        private val aurColors = IntArray((aurCols + 1) * (aurRows + 1))
+        private val aurEdgeEnv = FloatArray(aurCols + 1) { c ->
+            val u = c.toFloat() / aurCols.toFloat()
+            Math.pow(Math.sin(u * Math.PI), 0.72).toFloat()
+        }
+
+        private val starP = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val spriteP = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val auroraP = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val dst = RectF()
         private var inited = false
         private var running = false
         private var lastMs = 0L
         private var elapsed = 0f
+        var scrollShift = 0f
 
         init {
             isClickable = false
@@ -707,49 +1132,72 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
 
+        private fun activeCount(): Int = if (snowHeavy) maxCount else normalCount
+
         private fun seedParticles(w: Int, h: Int) {
             val d = resources.displayMetrics.density
-            val rnd = java.util.Random(if (fg) 9901L else 202612L)
-            for (i in 0 until count) {
-                val lv = if (fg) 2 else when {
-                    i < 18 -> 0
-                    i < 34 -> 1
-                    else -> 2
+            SnowSpriteAtlas.ensure(d)
+            if (!fg) AuroraAtlas.ensure()
+            val rnd = java.util.Random(if (fg) 9907L else 20261231L)
+            for (i in 0 until maxCount) {
+                val kv = if (fg) 3 else {
+                    val m = i % 6
+                    when {
+                        m <= 2 -> 0   // 50% far soft dust
+                        m <= 4 -> 1   // 33% mid luminous flakes
+                        else -> 2     // 17% tumbling ornate crystal snowflakes (3 distinct designs)
+                    }
                 }
-                layer[i] = lv
+                kind[i] = kv
                 x[i] = rnd.nextFloat() * w
                 y[i] = rnd.nextFloat() * h
-                when (lv) {
-                    0 -> {
-                        r[i] = (0.65f + rnd.nextFloat() * 0.55f) * d
-                        vy[i] = (12f + rnd.nextFloat() * 11f) * d
-                        swayAmp[i] = (5f + rnd.nextFloat() * 8f) * d
-                        swaySpd[i] = 0.5f + rnd.nextFloat() * 0.6f
-                        baseA[i] = 0.24f + rnd.nextFloat() * 0.34f
+                phase[i] = rnd.nextFloat() * 6.283f
+                rot[i] = rnd.nextFloat() * 360f
+                when (kv) {
+                    0 -> { // Distant dreamy dust flakes
+                        sz[i] = (2.3f + rnd.nextFloat() * 1.7f) * d
+                        vy[i] = (11f + rnd.nextFloat() * 10f) * d
+                        vxMul[i] = 0.36f + rnd.nextFloat() * 0.26f
+                        swayAmp[i] = (4f + rnd.nextFloat() * 6f) * d
+                        swaySpd[i] = 0.45f + rnd.nextFloat() * 0.45f
+                        rotSpd[i] = 0f
+                        baseA[i] = 0.30f + rnd.nextFloat() * 0.34f
                     }
-                    1 -> {
-                        r[i] = (1.15f + rnd.nextFloat() * 0.85f) * d
-                        vy[i] = (21f + rnd.nextFloat() * 16f) * d
-                        swayAmp[i] = (10f + rnd.nextFloat() * 14f) * d
-                        swaySpd[i] = 0.7f + rnd.nextFloat() * 0.7f
-                        baseA[i] = 0.42f + rnd.nextFloat() * 0.36f
+                    1 -> { // Mid luminous snow flakes
+                        sz[i] = (3.8f + rnd.nextFloat() * 2.2f) * d
+                        vy[i] = (19f + rnd.nextFloat() * 14f) * d
+                        vxMul[i] = 0.68f + rnd.nextFloat() * 0.34f
+                        swayAmp[i] = (7f + rnd.nextFloat() * 10f) * d
+                        swaySpd[i] = 0.60f + rnd.nextFloat() * 0.55f
+                        rotSpd[i] = 0f
+                        baseA[i] = 0.48f + rnd.nextFloat() * 0.36f
                     }
-                    else -> {
-                        r[i] = (if (fg) 1.5f + rnd.nextFloat() * 1.1f else 1.9f + rnd.nextFloat() * 1.0f) * d
-                        vy[i] = (if (fg) 30f + rnd.nextFloat() * 18f else 28f + rnd.nextFloat() * 16f) * d
-                        swayAmp[i] = (14f + rnd.nextFloat() * 18f) * d
-                        swaySpd[i] = 0.8f + rnd.nextFloat() * 0.65f
-                        baseA[i] = if (fg) 0.16f + rnd.nextFloat() * 0.16f else 0.54f + rnd.nextFloat() * 0.30f
+                    2 -> { // Delicate tumbling ornate crystal snowflakes (dendrite / frost star / ice plate)
+                        sz[i] = (8.4f + rnd.nextFloat() * 4.2f) * d
+                        vy[i] = (21f + rnd.nextFloat() * 12f) * d
+                        vxMul[i] = 0.88f + rnd.nextFloat() * 0.34f
+                        swayAmp[i] = (10f + rnd.nextFloat() * 12f) * d
+                        swaySpd[i] = 0.55f + rnd.nextFloat() * 0.45f
+                        rotSpd[i] = (if (rnd.nextBoolean()) 1f else -1f) * (15f + rnd.nextFloat() * 24f)
+                        baseA[i] = 0.52f + rnd.nextFloat() * 0.32f
+                    }
+                    else -> { // Foreground cinema out-of-focus bokeh puffs (very subtle, never blocks UI)
+                        sz[i] = (9.5f + rnd.nextFloat() * 5.2f) * d
+                        vy[i] = (29f + rnd.nextFloat() * 16f) * d
+                        vxMul[i] = 1.15f + rnd.nextFloat() * 0.42f
+                        swayAmp[i] = (13f + rnd.nextFloat() * 15f) * d
+                        swaySpd[i] = 0.65f + rnd.nextFloat() * 0.50f
+                        rotSpd[i] = 0f
+                        baseA[i] = 0.14f + rnd.nextFloat() * 0.13f
                     }
                 }
-                phase[i] = rnd.nextFloat() * 6.283f
             }
             for (i in 0 until starCount) {
                 sx[i] = rnd.nextFloat() * w
-                sy[i] = rnd.nextFloat() * Math.min(h * 0.36f, 270f * d)
-                sr[i] = (0.6f + rnd.nextFloat() * 0.85f) * d
+                sy[i] = rnd.nextFloat() * Math.min(h * 0.30f, 240f * d)
+                sr[i] = (0.55f + rnd.nextFloat() * 0.65f) * d
                 sp[i] = rnd.nextFloat() * 6.283f
-                ss[i] = 0.7f + rnd.nextFloat() * 1.3f
+                ss[i] = 0.55f + rnd.nextFloat() * 1.1f
             }
             inited = true
         }
@@ -759,7 +1207,6 @@ class MainActivity : Activity() {
                 if (!running) return
                 val now = SystemClock.uptimeMillis()
                 val diff = now - lastMs
-                // Cap snowfall redraws to ~60fps without 60Hz beat-jitter skips (12ms < 16.67ms VSYNC)
                 if (diff < 12L) {
                     postOnAnimation(this)
                     return
@@ -767,15 +1214,30 @@ class MainActivity : Activity() {
                 val dt = (diff / 1000f).coerceIn(0.001f, 0.05f)
                 lastMs = now
                 elapsed += dt
+                if (elapsed > 3600f) elapsed -= 3600f
                 val w = width.toFloat()
                 val h = height.toFloat()
                 if (inited && w > 0f && h > 0f) {
-                    for (i in 0 until count) {
-                        y[i] += vy[i] * dt
-                        if (y[i] > h + r[i] * 3f) {
-                            y[i] = -r[i] * 3f
-                            x[i] = ((x[i] + w * 0.37f + i * 29f) % w + w) % w
+                    val d = resources.displayMetrics.density
+                    val heavy = snowHeavy
+                    val spdMul = if (heavy) 1.75f else 1.0f
+                    val wind = if (heavy) {
+                        (30f + 18f * fastSin(elapsed * 0.42f) + 8f * fastSin(elapsed * 1.05f)) * d
+                    } else {
+                        (7.5f + 6.0f * fastSin(elapsed * 0.22f)) * d
+                    }
+                    val cnt = activeCount()
+                    for (i in 0 until cnt) {
+                        y[i] += vy[i] * spdMul * dt
+                        x[i] += wind * vxMul[i] * dt
+                        if (rotSpd[i] != 0f) rot[i] = (rot[i] + rotSpd[i] * (if (heavy) 1.55f else 1f) * dt) % 360f
+                        val pad = sz[i] * 1.2f
+                        if (y[i] > h + pad) {
+                            y[i] = -pad
+                            x[i] = ((x[i] + w * 0.37f + i * 31f) % w + w) % w
                         }
+                        if (x[i] > w + pad) x[i] -= w + pad * 2f
+                        else if (x[i] < -pad) x[i] += w + pad * 2f
                     }
                 }
                 invalidate()
@@ -809,31 +1271,159 @@ class MainActivity : Activity() {
             removeCallbacks(ticker)
         }
 
+        // Draws one organically rippling, dancing northern-lights silk curtain via 14x2 GPU vertex mesh (0 alloc, 0 trig)
+        private fun drawAuroraCurtain(
+            c: Canvas, bmp: Bitmap, w: Float, d: Float, topFade: Float,
+            baseY: Float, ribbonH: Float, waveSpd: Float, waveFreq: Float,
+            ampY: Float, foldX: Float, tiltX: Float, shimmerSpd: Float,
+            phaseOff: Float, maxAlpha: Float
+        ) {
+            val cols1 = aurCols + 1
+            val xStart = -w * 0.08f
+            val xSpan = w * 1.16f
+            val t = elapsed
+            for (col in 0..aurCols) {
+                val u = col.toFloat() / aurCols.toFloat()
+                val baseX = xStart + u * xSpan
+                val slopeY = (u - 0.5f) * 26f * d * (if (phaseOff < 1f) -1f else 0.7f)
+
+                val wBot = fastSin(u * waveFreq - t * waveSpd + phaseOff) * ampY +
+                        fastSin(u * (waveFreq * 1.85f) + t * (waveSpd * 0.65f) + phaseOff * 1.7f) * (ampY * 0.42f)
+                val wMid = fastSin(u * waveFreq - t * waveSpd + phaseOff - 0.52f) * (ampY * 0.90f) +
+                        fastSin(u * (waveFreq * 1.85f) + t * (waveSpd * 0.65f) + phaseOff * 1.7f - 0.35f) * (ampY * 0.36f)
+                val wTop = fastSin(u * waveFreq - t * waveSpd + phaseOff - 1.05f) * (ampY * 0.72f)
+
+                val fxBot = fastSin(u * (waveFreq * 1.15f) - t * (waveSpd * 0.78f) + phaseOff + 1.2f) * foldX
+                val fxMid = fastSin(u * (waveFreq * 1.15f) - t * (waveSpd * 0.78f) + phaseOff + 0.6f) * (foldX * 0.85f)
+                val fxTop = fastSin(u * (waveFreq * 1.15f) - t * (waveSpd * 0.78f) + phaseOff) * (foldX * 0.65f)
+
+                val localH = ribbonH * (0.78f + 0.30f * (0.5f + 0.5f * fastSin(u * 5.2f + t * 0.85f + phaseOff)))
+                val y2 = baseY + slopeY + wBot
+                val y1 = y2 - localH * 0.50f + (wMid - wBot) * 0.45f
+                val y0 = y2 - localH + (wTop - wBot) * 0.55f
+
+                val i0 = col
+                val i1 = cols1 + col
+                val i2 = cols1 * 2 + col
+                aurVerts[i0 * 2] = baseX + fxTop + tiltX * 2f
+                aurVerts[i0 * 2 + 1] = y0
+                aurVerts[i1 * 2] = baseX + fxMid + tiltX
+                aurVerts[i1 * 2 + 1] = y1
+                aurVerts[i2 * 2] = baseX + fxBot
+                aurVerts[i2 * 2 + 1] = y2
+
+                val shimmer = 0.36f + 0.64f * (0.5f + 0.5f * fastSin(u * 6.8f - t * shimmerSpd + phaseOff)) *
+                        (0.65f + 0.35f * (0.5f + 0.5f * fastSin(u * 12.4f + t * (shimmerSpd * 0.72f) + phaseOff * 2.1f)))
+                val env = aurEdgeEnv[col] * topFade * shimmer * maxAlpha
+                val a2 = (env * 255f).toInt().coerceIn(0, 235)
+                val a1 = (env * 0.86f * 255f).toInt().coerceIn(0, 210)
+                val a0 = (env * 0.48f * 255f).toInt().coerceIn(0, 140)
+                aurColors[i0] = (a0 shl 24) or 0xFFFFFF
+                aurColors[i1] = (a1 shl 24) or 0xFFFFFF
+                aurColors[i2] = (a2 shl 24) or 0xFFFFFF
+            }
+            auroraP.alpha = 255
+            c.drawBitmapMesh(bmp, aurCols, aurRows, aurVerts, 0, aurColors, 0, auroraP)
+        }
+
+        private fun drawAurora(c: Canvas, w: Float) {
+            val d = resources.displayMetrics.density
+            val topFade = (1f - (scrollShift / (270f * d))).coerceIn(0f, 1f)
+            if (topFade <= 0.02f) return
+            val cg = AuroraAtlas.curtainGreen ?: return
+            val ct = AuroraAtlas.curtainTeal ?: return
+            val yAnchor = insetTop.toFloat() - scrollShift * 0.14f
+
+            // Back curtain: misty teal-blue-violet upper aurora flowing in counter-wave
+            drawAuroraCurtain(
+                c, ct, w, d, topFade,
+                baseY = yAnchor + 148f * d,
+                ribbonH = 148f * d,
+                waveSpd = 0.82f,
+                waveFreq = 4.6f,
+                ampY = 20f * d,
+                foldX = 16f * d,
+                tiltX = -9f * d,
+                shimmerSpd = 1.25f,
+                phaseOff = 2.4f,
+                maxAlpha = 0.62f
+            )
+            // Front curtain: vivid emerald-green dancing northern lights ribbon rippling gracefully across the upper sky
+            drawAuroraCurtain(
+                c, cg, w, d, topFade,
+                baseY = yAnchor + 132f * d,
+                ribbonH = 136f * d,
+                waveSpd = 1.15f,
+                waveFreq = 5.4f,
+                ampY = 24f * d,
+                foldX = 20f * d,
+                tiltX = 10f * d,
+                shimmerSpd = 1.65f,
+                phaseOff = 0.3f,
+                maxAlpha = 0.82f
+            )
+        }
+
         override fun onDraw(c: Canvas) {
             if (!inited) return
             val w = width.toFloat()
+            val h = height.toFloat()
             if (!fg) {
+                drawAurora(c, w)
+                val starShift = scrollShift * 0.04f
                 for (i in 0 until starCount) {
-                    val tw = 0.30f + 0.70f * (0.5f + 0.5f * fastSin(elapsed * ss[i] + sp[i]))
-                    val a = (tw * 155f).toInt().coerceIn(20, 175)
-                    flakeP.color = (a shl 24) or if (i % 3 == 0) 0xCFE6FF else 0xFFFFFF
-                    c.drawCircle(sx[i], sy[i], sr[i], flakeP)
+                    val syPos = sy[i] - starShift
+                    if (syPos < -4f) continue
+                    val tw = 0.25f + 0.75f * (0.5f + 0.5f * fastSin(elapsed * ss[i] + sp[i]))
+                    val a = (tw * 142f).toInt().coerceIn(16, 160)
+                    starP.color = (a shl 24) or if (i % 3 == 0) 0xCBE6FF else 0xFFFFFF
+                    c.drawCircle(sx[i], syPos, sr[i], starP)
                 }
             }
-            for (i in 0 until count) {
+            val spDot = SnowSpriteAtlas.softDot ?: return
+            val spMid = SnowSpriteAtlas.crispFlake ?: return
+            val spDen = SnowSpriteAtlas.hexDendrite ?: return
+            val spStar = SnowSpriteAtlas.hexStar ?: return
+            val spPlt = SnowSpriteAtlas.hexPlate ?: return
+            val spBok = SnowSpriteAtlas.bokehPuff ?: return
+            val cnt = activeCount()
+            val heavyMul = if (snowHeavy) 1.18f else 1.0f
+            val szMul = if (snowHeavy) 1.08f else 1.0f
+            for (i in 0 until cnt) {
+                val kv = kind[i]
                 val dx = fastSin(elapsed * swaySpd[i] + phase[i]) * swayAmp[i]
-                var px = x[i] + dx
-                if (px < -r[i] * 3f) px += w + r[i] * 6f
-                else if (px > w + r[i] * 3f) px -= w + r[i] * 6f
-                val py = y[i]
-                val tw = if (layer[i] == 0) 0.65f + 0.35f * fastSin(elapsed * 1.9f + phase[i]) else 1f
-                val a = (baseA[i] * tw * 255f).toInt().coerceIn(14, 240)
-                if (layer[i] == 2) {
-                    haloP.color = ((a * 0.24f).toInt() shl 24) or 0xC8E4FF
-                    c.drawCircle(px, py, r[i] * 2.35f, haloP)
+                val paraY = when (kv) {
+                    0 -> scrollShift * 0.04f
+                    1 -> scrollShift * 0.09f
+                    2 -> scrollShift * 0.12f
+                    else -> scrollShift * 0.18f
                 }
-                flakeP.color = (a shl 24) or if (layer[i] == 0) 0xD2E8FF else 0xF4FAFF
-                c.drawCircle(px, py, r[i], flakeP)
+                val s = sz[i] * szMul
+                val half = s * 0.5f
+                var px = x[i] + dx
+                if (px < -half) px += w + s
+                else if (px > w + half) px -= w + s
+                var py = (y[i] - paraY) % (h + s * 2f)
+                if (py < -half) py += h + s * 2f
+                val tw = if (kv == 0) 0.72f + 0.28f * fastSin(elapsed * 1.7f + phase[i]) else 1f
+                spriteP.alpha = (baseA[i] * heavyMul * tw * 255f).toInt().coerceIn(12, 248)
+                dst.set(px - half, py - half, px + half, py + half)
+                when (kv) {
+                    0 -> c.drawBitmap(spDot, null, dst, spriteP)
+                    1 -> c.drawBitmap(spMid, null, dst, spriteP)
+                    2 -> {
+                        val sp = when (i % 3) {
+                            0 -> spDen
+                            1 -> spStar
+                            else -> spPlt
+                        }
+                        c.save()
+                        c.rotate(rot[i], px, py)
+                        c.drawBitmap(sp, null, dst, spriteP)
+                        c.restore()
+                    }
+                    else -> c.drawBitmap(spBok, null, dst, spriteP)
+                }
             }
         }
     }
@@ -887,11 +1477,11 @@ class MainActivity : Activity() {
         else -> isWinterSeason()
     }
 
-    private fun wCard(): Int = if (isWinter()) 0xFF131720.toInt() else CARD
-    private fun wFolder(): Int = if (isWinter()) 0xFF171C26.toInt() else 0xFF1A1A1E.toInt()
-    private fun wTxCard(): Int = if (isWinter()) 0xFF12151E.toInt() else CARD
-    private fun wNavBg(): Int = if (isWinter()) 0xFF0B0E15.toInt() else BG
-    private fun wGhost(): Int = if (isWinter()) 0xFF2D3C4E.toInt() else GHOST
+    private fun wCard(): Int = if (isWinter()) 0xFF111622.toInt() else CARD
+    private fun wFolder(): Int = if (isWinter()) 0xFF161D2C.toInt() else 0xFF1A1A1E.toInt()
+    private fun wTxCard(): Int = if (isWinter()) 0xFF101520.toInt() else CARD
+    private fun wNavBg(): Int = if (isWinter()) 0xFF0A0F1A.toInt() else BG
+    private fun wGhost(): Int = if (isWinter()) 0xFF2B3B50.toInt() else GHOST
 
     private var winterSky: WinterSkyDrawable? = null
 
@@ -907,7 +1497,7 @@ class MainActivity : Activity() {
         }
         if (android.os.Build.VERSION.SDK_INT < 30) {
             @Suppress("DEPRECATION")
-            window.statusBarColor = if (on) 0xFF0E1728.toInt() else BG
+            window.statusBarColor = if (on) 0xFF0B1629.toInt() else BG
             @Suppress("DEPRECATION")
             window.navigationBarColor = wNavBg()
         }
@@ -1301,6 +1891,7 @@ class MainActivity : Activity() {
     private var vibrate = true     // Vibration setting (Edit mode)
     private var lang = "tr"        // "tr" or "en", Turkish is the default
     private var winterMode = 0     // 0 = Auto (Dec 15 - Jan 15), 1 = On, 2 = Off
+    private var snowHeavy = false  // Heavy snowfall mode ("Sağanak kar") for Winter theme
     private var cfgCorrupt = false // true when stored cfg couldn't be parsed: blocks all disk overwrites until restored/reset
     private var cfgRecovered = false // true once on startup if cfg was auto-repaired from cfg_bak
 
@@ -1543,6 +2134,10 @@ class MainActivity : Activity() {
         "Sent" to "Giden",
         "Received" to "Gelen",
         "Winter theme" to "Kış teması",
+        "Themes" to "Temalar",
+        "Default" to "Varsayılan",
+        "Heavy snowfall" to "Sağanak kar",
+        "Denser snow & stronger winter wind" to "Daha yoğun kar ve rüzgâr",
         "Auto Dec 15 – Jan 15" to "15 Ara – 15 Oca arası otomatik",
         "Auto" to "Oto",
         "On" to "Açık",
@@ -1675,7 +2270,7 @@ class MainActivity : Activity() {
         when {
             over != null -> closeOver()
             sheet != null -> if (sheet === addMenu) closeAddMenu() else closeSheet()
-            screen == 2 || screen == 3 -> { screen = 1; enter = 3; render() }
+            screen == 2 || screen == 3 || screen == 5 -> { screen = 1; enter = 3; render() }
             screen == 4 -> { screen = 0; enter = 3; render() }
             screen == 1 -> { screen = 0; enter = 2; render() }
             tab != 0 -> { tab = 0; navAnim = true; render() }
@@ -1937,7 +2532,8 @@ class MainActivity : Activity() {
             o.optString("lang", "tr").let { if (it == "en") "en" else "tr" },
             cl,
             o.optInt("wm", 0).coerceIn(0, 2),
-            migrated
+            migrated,
+            o.optBoolean("sh", false)
         )
     }
 
@@ -1950,6 +2546,7 @@ class MainActivity : Activity() {
         vibrate = c.vibrate
         lang = c.lang
         winterMode = c.winterMode
+        snowHeavy = c.snowHeavy
         cats.clear(); cats.addAll(c.cats)
         invalidateAccs()
         invalidateCats()
@@ -1972,7 +2569,7 @@ class MainActivity : Activity() {
             )
         }
         return JSONObject().put("accs", a).put("tpls", t).put("active", active)
-            .put("nid", nid).put("ac", autoClose).put("vib", vibrate).put("lang", lang).put("wm", winterMode).put("cv", 1).put("cats", catsJson())
+            .put("nid", nid).put("ac", autoClose).put("vib", vibrate).put("lang", lang).put("wm", winterMode).put("sh", snowHeavy).put("cv", 1).put("cats", catsJson())
     }
 
     @SuppressLint("ApplySharedPref")
@@ -3336,6 +3933,13 @@ class MainActivity : Activity() {
             isVerticalScrollBarEnabled = false
             clipToPadding = false
             setPadding(0, insetTop, 0, 0)
+            setOnScrollChangeListener { _, _, scrollY, _, _ ->
+                if (isWinter()) {
+                    val sy = scrollY.toFloat()
+                    snowBack?.scrollShift = sy
+                    snowFront?.scrollShift = sy
+                }
+            }
         }
         val nav = FrameLayout(this).apply { clipChildren = false }
         col.addView(s, lp(MATCH, 0, 1f))
@@ -3403,6 +4007,7 @@ class MainActivity : Activity() {
             2 -> buildBackup()
             3 -> buildCatOrder()
             4 -> buildReports()
+            5 -> buildThemes()
             else -> if (tab == 0) buildTemplates() else buildAccounts()
         }
         s.addView(v)
@@ -5105,6 +5710,7 @@ class MainActivity : Activity() {
         vibrate = true
         lang = "tr"
         winterMode = 0
+        snowHeavy = false
         cfgCorrupt = false
         getSharedPreferences("cfg", MODE_PRIVATE).edit().remove("cfg_corrupt").apply()
         defaults()
@@ -5210,52 +5816,17 @@ class MainActivity : Activity() {
         langRow.addView(langSeg)
         root.addView(langRow, lp(MATCH, WRAP).apply { setMargins(0, dp(8), 0, 0) })
 
-        // winter / Christmas theme: Auto (Dec 15 - Jan 15) / On / Off
-        val winRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(10), dp(12), dp(10))
-            background = withWinterOverlay(box(wCard(), BORDER), frostAlpha = 0.40f, drawRim = true)
+        // Themes sub-page (Winter theme & future themes)
+        val themeSub = if (isWinter()) {
+            val base = s("Winter theme")
+            if (snowHeavy) "$base · ${s("Heavy snowfall")}" else base
+        } else {
+            s("Default")
         }
-        val winCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val winTitle = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        winTitle.addView(snowflakeIcon(if (isWinter()) 0xFF9ED4FF.toInt() else SUB), lp(dp(13), dp(13)).apply { setMargins(0, 0, dp(6), 0) })
-        winTitle.addView(tv("Winter theme", 14f, TEXT))
-        winCol.addView(winTitle)
-        winCol.addView(tv("Auto Dec 15 – Jan 15", 11f, SUB).apply { setPadding(0, dp(2), dp(8), 0) })
-        winRow.addView(winCol, lp(0, WRAP, 1f))
-        val winSeg = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            background = box(BG)
-            setPadding(dp(3), dp(3), dp(3), dp(3))
-        }
-        fun winOpt(mode: Int, label: String) {
-            val on = winterMode == mode
-            val o = tv(label, 12f, if (on) BG else SUB, true).apply {
-                gravity = Gravity.CENTER
-                setPadding(dp(10), dp(8), dp(10), dp(8))
-                background = if (on) box(ACCENT) else null
-                setOnClickListener {
-                    if (winterMode != mode) {
-                        winterMode = mode
-                        saveCfg()
-                        updateWinterChrome()
-                        shownKey = -1      // rebuild the bottom bar too
-                        render()
-                    }
-                }
-            }
-            pressFx(o, 0.96f)
-            winSeg.addView(o)
-        }
-        winOpt(0, "Auto")
-        winOpt(1, "On")
-        winOpt(2, "Off")
-        winRow.addView(winSeg)
-        root.addView(winRow, lp(MATCH, WRAP).apply { setMargins(0, dp(8), 0, 0) })
+        root.addView(
+            menuRow("Themes", themeSub) { screen = 5; enter = 3; render() },
+            lp(MATCH, WRAP).apply { setMargins(0, dp(8), 0, 0) }
+        )
 
         root.addView(
             menuRow("Import & Export", "Back up or restore your data") { screen = 2; enter = 3; render() },
@@ -5268,6 +5839,209 @@ class MainActivity : Activity() {
             menuRow("Reset my data", "Delete everything and restore the app settings", DANGER, DANGER) { askReset() },
             lp(MATCH, WRAP)
         )
+        return root
+    }
+
+    // Draggable + tappable 3-stop sliding switch: slot 0 = Left (On), slot 1 = Center (Auto), slot 2 = Right (Off)
+    @SuppressLint("ClickableViewAccessibility")
+    private fun triSwitchCtl(
+        labels: Array<String>,
+        initialSlot: Int,
+        slotColors: IntArray,
+        onChange: (Int) -> Unit
+    ): View {
+        val pad = dp(3)
+        val totalW = dp(156)
+        val totalH = dp(34)
+        val slotW = (totalW - pad * 2) / 3f
+        val thumbW = Math.round(slotW)
+        val thumbH = totalH - pad * 2
+        val maxX = (totalW - pad * 2 - thumbW).toFloat()
+
+        var curSlot = initialSlot.coerceIn(0, 2)
+        val host = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(BG)
+                cornerRadius = (totalH * 0.5f)
+            }
+        }
+        val thumbBg = GradientDrawable().apply {
+            setColor(slotColors[curSlot])
+            cornerRadius = (thumbH * 0.5f)
+        }
+        val thumb = View(this).apply {
+            background = thumbBg
+            translationX = curSlot * (maxX * 0.5f)
+        }
+        host.addView(thumb, FrameLayout.LayoutParams(thumbW, thumbH, Gravity.START or Gravity.CENTER_VERTICAL).apply {
+            leftMargin = pad
+        })
+
+        val labelRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val tvs = ArrayList<TextView>(3)
+        for (i in 0..2) {
+            val t = tv(labels[i], 11.5f, if (i == curSlot) BG else SUB, true).apply {
+                gravity = Gravity.CENTER
+            }
+            tvs.add(t)
+            labelRow.addView(t, lp(0, MATCH, 1f))
+        }
+        host.addView(labelRow, FrameLayout.LayoutParams(MATCH, MATCH).apply { setMargins(pad, 0, pad, 0) })
+
+        fun paintLabels(slot: Int) {
+            for (i in 0..2) {
+                val on = i == slot
+                val darkText = on && slot != 2
+                tvs[i].setTextColor(if (darkText) BG else if (on) TEXT else SUB)
+            }
+            thumbBg.setColor(slotColors[slot])
+        }
+        paintLabels(curSlot)
+
+        var committing = false
+        fun commitSlot(target: Int, wasDrag: Boolean) {
+            if (committing) return
+            val s0 = target.coerceIn(0, 2)
+            val destX = s0 * (maxX * 0.5f)
+            val changed = s0 != curSlot
+            curSlot = s0
+            paintLabels(s0)
+            val dur = if (wasDrag) 80L else 120L
+            if (changed) {
+                committing = true
+                thumb.animate().translationX(destX).setDuration(dur).setInterpolator(ease).withEndAction {
+                    committing = false
+                    onChange(s0)
+                }.start()
+            } else {
+                thumb.animate().translationX(destX).setDuration(dur).setInterpolator(ease).start()
+            }
+        }
+
+        var downX = 0f
+        var startTx = 0f
+        var moved = false
+        val slop = ViewConfiguration.get(this).scaledTouchSlop * 0.5f
+        host.setOnTouchListener { v, ev ->
+            if (committing) return@setOnTouchListener true
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    thumb.animate().cancel()
+                    downX = ev.x
+                    startTx = thumb.translationX
+                    moved = false
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.x - downX
+                    if (Math.abs(dx) > slop) moved = true
+                    if (moved) {
+                        val nx = (startTx + dx).coerceIn(0f, maxX)
+                        thumb.translationX = nx
+                        val preview = Math.round(nx / (maxX * 0.5f)).coerceIn(0, 2)
+                        paintLabels(preview)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                    val target = if (moved) {
+                        Math.round(thumb.translationX / (maxX * 0.5f)).coerceIn(0, 2)
+                    } else {
+                        ((ev.x - pad) / slotW).toInt().coerceIn(0, 2)
+                    }
+                    commitSlot(target, moved)
+                    true
+                }
+                else -> false
+            }
+        }
+        return host
+    }
+
+    private fun buildThemes(): View {
+        val root = page()
+        pageTop(root, "Themes") { screen = 1; enter = 3; render() }
+
+        // Winter theme grouped card: 3-stop sliding switch (Left = On, Center = Auto, Right = Off) + Heavy snowfall toggle
+        val winCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = withWinterOverlay(box(wCard(), BORDER), frostAlpha = 0.42f, drawRim = true)
+        }
+
+        val winRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(12), dp(14))
+        }
+        val winCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val winTitle = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        winTitle.addView(snowflakeIcon(if (isWinter()) 0xFF9ED4FF.toInt() else SUB), lp(dp(14), dp(14)).apply { setMargins(0, 0, dp(6), 0) })
+        winTitle.addView(tv("Winter theme", 15f, TEXT, true))
+        winCol.addView(winTitle)
+        winCol.addView(tv("Auto Dec 15 – Jan 15", 11.5f, SUB).apply { setPadding(0, dp(2), dp(8), 0) })
+        winRow.addView(winCol, lp(0, WRAP, 1f))
+
+        // Map winterMode <-> slider slot: Left (0) = On (1), Center (1) = Auto (0), Right (2) = Off (2)
+        val initSlot = when (winterMode) {
+            1 -> 0
+            0 -> 1
+            else -> 2
+        }
+        val slider = triSwitchCtl(
+            labels = arrayOf("On", "Auto", "Off"),
+            initialSlot = initSlot,
+            slotColors = intArrayOf(0xFF38BDF8.toInt(), ACCENT, 0xFF343844.toInt())
+        ) { slot ->
+            val newMode = when (slot) {
+                0 -> 1
+                1 -> 0
+                else -> 2
+            }
+            if (winterMode != newMode) {
+                winterMode = newMode
+                saveCfg()
+                updateWinterChrome()
+                shownKey = -1
+                render()
+            }
+        }
+        winRow.addView(slider, lp(dp(156), dp(34)))
+        winCard.addView(winRow, lp(MATCH, WRAP))
+
+        // Subtle divider inside the Winter card
+        winCard.addView(
+            View(this).apply { setBackgroundColor(0x18FFFFFF) },
+            lp(MATCH, dp(1)).apply { setMargins(dp(16), 0, dp(16), 0) }
+        )
+
+        // Heavy snowfall ("Sağanak kar") toggle row
+        val heavyRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            alpha = if (isWinter()) 1f else 0.55f
+        }
+        val heavyCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        heavyCol.addView(tv("Heavy snowfall", 14.5f, TEXT))
+        heavyCol.addView(tv("Denser snow & stronger winter wind", 11.5f, SUB).apply { setPadding(0, dp(2), dp(8), 0) })
+        heavyRow.addView(heavyCol, lp(0, WRAP, 1f))
+        heavyRow.addView(
+            toggle(snowHeavy) { on ->
+                snowHeavy = on
+                saveCfg()
+                snowBack?.invalidate()
+                snowFront?.invalidate()
+            },
+            lp(dp(50), dp(28))
+        )
+        winCard.addView(heavyRow, lp(MATCH, WRAP))
+
+        root.addView(winCard, lp(MATCH, WRAP).apply { setMargins(0, dp(4), 0, 0) })
         return root
     }
 
