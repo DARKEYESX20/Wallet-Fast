@@ -51,6 +51,7 @@ import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -1276,7 +1277,13 @@ class MainActivity : Activity() {
     private var nid = 2            // next free account id
     private var active = 0         // id of the active account
     private var tab = 0            // 0 = Templates (home), 1 = Accounts
-    private var screen = 0         // 0 = main (tabs), 1 = Settings, 2 = Import & Export (full-screen pages)
+    private var screen = 0         // 0 = main (tabs), 1 = Settings, 2 = Import & Export, 3 = Reorder categories, 4 = Reports
+    private var repPeriod = 0      // 0 = Month, 1 = Year, 2 = All
+    private var repMonthKey = -1   // year * 12 + month (0..11)
+    private var repYear = -1
+    private var repKind = 1        // 1 = Expense, 0 = Income
+    private var repBreak = 0       // 0 = Categories, 1 = Templates, 2 = Names
+    private var repChart = 0       // 0 = Donut, 1 = Trend, 2 = Insights
     private var picking = false    // a file picker is open: don't reset the screen when we come back
     private var enter = 0          // transition played by the next render(): 1 = Settings opening, 2 = Settings closing, 3 = quick fade
     private var edit = false
@@ -1537,6 +1544,33 @@ class MainActivity : Activity() {
         "Reset" to "Sıfırla",
         "Settings were repaired from backup" to "Ayarlar otomatik yedekten onarıldı",
         "Saving is paused until settings are restored" to "Ayarlar kurtarılana kadar kaydetme durduruldu",
+        "Reports" to "Raporlar",
+        "Month" to "Ay",
+        "Year" to "Yıl",
+        "All" to "Tümü",
+        "Net" to "Net",
+        "Donut" to "Halka",
+        "Trend" to "Zaman",
+        "Insights" to "Özet",
+        "Categories" to "Kategoriler",
+        "Names" to "İsimler",
+        "Uncategorized" to "Kategorisiz",
+        "Untitled" to "İsimsiz",
+        "Non-template" to "Şablon dışı",
+        "Deleted" to "Silinmiş",
+        "No data for this period" to "Bu dönemde işlem yok",
+        "Daily avg" to "Günlük ort.",
+        "Monthly avg" to "Aylık ort.",
+        "Highest" to "En yüksek",
+        "Most frequent" to "En sık",
+        "Savings rate" to "Tasarruf oranı",
+        "Select month" to "Ay seç",
+        "Select year" to "Yıl seç",
+        "Total expense" to "Toplam gider",
+        "Total income" to "Toplam gelir",
+        "Tap a bar to inspect" to "Detay için bir sütuna dokun",
+        "All time" to "Tüm zamanlar",
+        "avg" to "ort.",
 
     )
 
@@ -1632,6 +1666,7 @@ class MainActivity : Activity() {
             over != null -> closeOver()
             sheet != null -> if (sheet === addMenu) closeAddMenu() else closeSheet()
             screen == 2 || screen == 3 -> { screen = 1; enter = 3; render() }
+            screen == 4 -> { screen = 0; enter = 3; render() }
             screen == 1 -> { screen = 0; enter = 2; render() }
             tab != 0 -> { tab = 0; navAnim = true; render() }
             else -> super.onBackPressed()
@@ -3357,6 +3392,7 @@ class MainActivity : Activity() {
             1 -> buildSettings()
             2 -> buildBackup()
             3 -> buildCatOrder()
+            4 -> buildReports()
             else -> if (tab == 0) buildTemplates() else buildAccounts()
         }
         s.addView(v)
@@ -3482,6 +3518,35 @@ class MainActivity : Activity() {
         return wrap
     }
 
+    private fun chartIcon(tint: Int): View = object : View(this@MainActivity) {
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = tint
+            style = Paint.Style.FILL
+        }
+        private val r1 = RectF()
+        private val r2 = RectF()
+        private val r3 = RectF()
+        private var rad = 0f
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            val bw = w * 0.21f
+            val gap = (w - bw * 3f) / 4f
+            val bot = h * 0.86f
+            val span = h * 0.72f
+            rad = bw * 0.45f
+            r1.set(gap, bot - span * 0.50f, gap + bw, bot)
+            r2.set(gap * 2f + bw, bot - span * 0.96f, gap * 2f + bw * 2f, bot)
+            r3.set(gap * 3f + bw * 2f, bot - span * 0.70f, gap * 3f + bw * 3f, bot)
+        }
+
+        override fun onDraw(c: Canvas) {
+            c.drawRoundRect(r1, rad, rad, p)
+            c.drawRoundRect(r2, rad, rad, p)
+            c.drawRoundRect(r3, rad, rad, p)
+        }
+    }
+
     // header row shared by the main screen and the Settings page, so the icon sits in exactly the same spot:
     // the arrow points down on the main screen and up while Settings is open, and turns when the page changes
     private fun topRow(root: LinearLayout, col: View, settingsOpen: Boolean) {
@@ -3496,6 +3561,21 @@ class MainActivity : Activity() {
                 setOnClickListener { edit = false; render() }
             })
         } else {
+            if (!settingsOpen) {
+                val repBtn = FrameLayout(this).apply {
+                    setOnClickListener {
+                        screen = 4
+                        enter = 3
+                        render()
+                    }
+                }
+                repBtn.addView(
+                    chartIcon(MENU_ICON).apply { alpha = 0.8f },
+                    FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
+                )
+                pressFx(repBtn, 0.88f)
+                top.addView(repBtn, lp(dp(44), dp(48)))
+            }
             val btn = FrameLayout(this).apply {
                 setOnClickListener {
                     if (settingsOpen) {
@@ -3545,7 +3625,7 @@ class MainActivity : Activity() {
             col.addView(tv("Total Balance", 15f, SUB))
         }
         val balTv = tv(fmt(total), 46f, if (total < 0) DANGER else TEXT, true).apply { letterSpacing = -0.03f }
-        fitText(balTv, 46f, 22f, screenW() - dp(36) - (if (edit) dp(68) else dp(44)) - dp(8))
+        fitText(balTv, 46f, 22f, screenW() - dp(36) - (if (edit) dp(68) else dp(90)) - dp(8))
         col.addView(balTv)
         topRow(root, col, false)
         if (edit) root.addView(tv(hint, 12f, SUB).apply { setPadding(dp(2), dp(6), 0, 0) })
@@ -5233,6 +5313,1330 @@ class MainActivity : Activity() {
             menuRow("Import data", "Restore from a backup file") { startImport() },
             lp(MATCH, WRAP).apply { setMargins(0, dp(8), 0, 0) }
         )
+        return root
+    }
+
+    // ---------- Reports & Statistics ----------
+
+    private val REPORT_PALETTE = intArrayOf(
+        0xFFFF6B6B.toInt(), // coral red
+        0xFF38BDF8.toInt(), // sky blue
+        0xFF4ADE80.toInt(), // emerald
+        0xFFFBBF24.toInt(), // amber
+        0xFFA78BFA.toInt(), // violet
+        0xFFF472B6.toInt(), // pink
+        0xFF2DD4BF.toInt(), // teal
+        0xFFFB923C.toInt(), // orange
+        0xFF818CF8.toInt(), // indigo
+        0xFFA3E635.toInt()  // lime
+    )
+    private val REPORT_MUTED = 0xFF5A6170.toInt()
+
+    private class RepGroup(
+        val key: String,
+        val label: String,
+        val total: Double,
+        val pct: Float,
+        val color: Int,
+        val txs: ArrayList<Tx>,
+        val badge: String? = null,
+        val isMuted: Boolean = false
+    )
+
+    private class RepSlice(val label: String, val amount: Double, val pct: Float, val count: Int, val color: Int, val groupKey: String?)
+    private class RepBar(val axisLabel: String, val fullLabel: String, val amount: Double, val count: Int)
+
+    // Folds Turkish and Latin diacritics + case + whitespace into a canonical ASCII key:
+    // "Otobüs", "OTOBÜS", "Otobus", "otobüs " -> "otobus"; "İSTANBUL", "Istanbul", "ıstanbul" -> "istanbul"
+    private fun normKey(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val sb = StringBuilder(trimmed.length)
+        var prevSpace = false
+        for (i in trimmed.indices) {
+            val ch = trimmed[i]
+            if (ch.isWhitespace()) {
+                if (!prevSpace) {
+                    sb.append(' ')
+                    prevSpace = true
+                }
+                continue
+            }
+            prevSpace = false
+            when (ch) {
+                'İ', 'I', 'ı', 'i' -> sb.append('i')
+                'Ğ', 'ğ' -> sb.append('g')
+                'Ş', 'ş' -> sb.append('s')
+                'Ç', 'ç' -> sb.append('c')
+                'Ö', 'ö' -> sb.append('o')
+                'Ü', 'ü' -> sb.append('u')
+                'ß' -> sb.append("ss")
+                'Ø', 'ø' -> sb.append('o')
+                'Ł', 'ł' -> sb.append('l')
+                'Đ', 'đ' -> sb.append('d')
+                'Æ', 'æ' -> sb.append("ae")
+                'Œ', 'œ' -> sb.append("oe")
+                else -> sb.append(ch)
+            }
+        }
+        val nfd = Normalizer.normalize(sb.toString(), Normalizer.Form.NFD)
+        val out = StringBuilder(nfd.length)
+        for (i in nfd.indices) {
+            val ch = nfd[i]
+            if (Character.getType(ch) != Character.NON_SPACING_MARK.toInt()) {
+                out.append(ch.lowercaseChar())
+            }
+        }
+        return out.toString()
+    }
+
+    private fun pickDisplayLabel(counts: Map<String, Int>, latest: Map<String, Long>): String {
+        var best = ""
+        var bestCnt = -1
+        var bestRich = -1
+        var bestTs = -1L
+        for ((lbl, c) in counts) {
+            var rich = 0
+            for (i in lbl.indices) if (lbl[i].code > 127) rich++
+            val ts = latest[lbl] ?: 0L
+            if (c > bestCnt || (c == bestCnt && (rich > bestRich || (rich == bestRich && ts > bestTs)))) {
+                best = lbl
+                bestCnt = c
+                bestRich = rich
+                bestTs = ts
+            }
+        }
+        return best
+    }
+
+    private fun fmtPct(p: Float): String {
+        val v = Math.round(p * 10f) / 10f
+        val s0 = if (v >= 10f || v == Math.floor(v.toDouble()).toFloat()) "${Math.round(v)}" else String.format(loc(), "%.1f", v)
+        return if (lang == "tr") "%$s0" else "$s0%"
+    }
+
+    private fun shortMonthName(month0: Int): String {
+        val tr = arrayOf("Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara")
+        val en = arrayOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+        val idx = month0.coerceIn(0, 11)
+        return if (lang == "tr") tr[idx] else en[idx]
+    }
+
+    private fun reportColorFor(tpl: Tpl?, idx: Int): Int {
+        if (tpl != null && tpl.color != 0) {
+            val c = tpl.color
+            val r = (c ushr 16) and 0xFF
+            val g = (c ushr 8) and 0xFF
+            val b = c and 0xFF
+            val lum = (r * 299 + g * 587 + b * 114) / 1000
+            if (lum in 65..220) return c
+        }
+        return REPORT_PALETTE[idx % REPORT_PALETTE.size]
+    }
+
+    private inner class ReportDonutView : View(this@MainActivity) {
+        private var slices: List<RepSlice> = emptyList()
+        private var defTitle = ""
+        private var defAmt = ""
+        private var defSub = ""
+        var selectedIdx = -1
+            private set
+        var onSelect: ((Int) -> Unit)? = null
+
+        private val trackP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = 0x22FFFFFF
+        }
+        private val arcP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.BUTT
+        }
+        private val titleP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = SUB
+            typeface = fontReg
+            textAlign = Paint.Align.CENTER
+        }
+        private val amtP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = TEXT
+            typeface = fontBold
+            textAlign = Paint.Align.CENTER
+        }
+        private val subP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = SUB
+            typeface = fontReg
+            textAlign = Paint.Align.CENTER
+        }
+        private val oval = RectF()
+        private val selOval = RectF()
+        private var cx = 0f
+        private var cy = 0f
+        private var radius = 0f
+        private var strokeW = 0f
+
+        fun setData(list: List<RepSlice>, title: String, amt: String, sub: String) {
+            slices = list
+            defTitle = title
+            defAmt = amt
+            defSub = sub
+            if (selectedIdx >= list.size) selectedIdx = -1
+            invalidate()
+        }
+
+        fun selectIndex(idx: Int) {
+            selectedIdx = if (idx in slices.indices) idx else -1
+            invalidate()
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            cx = w * 0.5f
+            cy = h * 0.5f
+            strokeW = dp(20).toFloat()
+            val pad = strokeW * 0.72f + dp(6)
+            radius = (Math.min(w, h) * 0.5f - pad).coerceAtLeast(dp(36).toFloat())
+            oval.set(cx - radius, cy - radius, cx + radius, cy + radius)
+            val r2 = radius + dp(2).toFloat()
+            selOval.set(cx - r2, cy - r2, cx + r2, cy + r2)
+            trackP.strokeWidth = strokeW
+        }
+
+        override fun onDraw(c: Canvas) {
+            if (radius <= 0f) return
+            c.drawArc(oval, 0f, 360f, false, trackP)
+            if (slices.isNotEmpty()) {
+                val gap = if (slices.size > 1) 2.2f else 0f
+                var start = -90f
+                for (i in slices.indices) {
+                    val sl = slices[i]
+                    val rawSweep = sl.pct * 3.6f
+                    val sweep = (rawSweep - gap).coerceAtLeast(if (rawSweep > 0.4f) 1.0f else 0f)
+                    val isSel = i == selectedIdx
+                    arcP.color = sl.color
+                    arcP.alpha = if (selectedIdx < 0 || isSel) 255 else 95
+                    arcP.strokeWidth = if (isSel) strokeW + dp(5) else strokeW
+                    c.drawArc(if (isSel) selOval else oval, start + gap * 0.5f, sweep, false, arcP)
+                    start += rawSweep
+                }
+            }
+            val sel = slices.getOrNull(selectedIdx)
+            val maxTextW = radius * 1.48f
+            val topTxt = sel?.label ?: defTitle
+            val midTxt = if (sel != null) fmt(sel.amount) else defAmt
+            val botTxt = if (sel != null) "${fmtPct(sel.pct)} · ${cnt(sel.count, "transaction")}" else defSub
+
+            titleP.textSize = dp(12).toFloat()
+            val topClip = clipPaintText(topTxt, titleP, maxTextW)
+            titleP.color = if (sel != null) sel.color else SUB
+            c.drawText(topClip, cx, cy - dp(16), titleP)
+
+            var amtSz = dp(22).toFloat()
+            val minAmtSz = dp(13).toFloat()
+            amtP.textSize = amtSz
+            while (amtSz > minAmtSz && amtP.measureText(midTxt) > maxTextW) {
+                amtSz -= dp(1).toFloat()
+                amtP.textSize = amtSz
+            }
+            c.drawText(midTxt, cx, cy + dp(7), amtP)
+
+            subP.textSize = dp(11).toFloat()
+            val botClip = clipPaintText(botTxt, subP, maxTextW)
+            c.drawText(botClip, cx, cy + dp(25), subP)
+        }
+
+        private fun clipPaintText(text: String, p: Paint, maxW: Float): String {
+            if (p.measureText(text) <= maxW) return text
+            var end = text.length
+            while (end > 1 && p.measureText(text, 0, end) + p.measureText("…") > maxW) end--
+            return text.substring(0, end) + "…"
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            if (ev.actionMasked == MotionEvent.ACTION_UP && slices.isNotEmpty()) {
+                val dx = ev.x - cx
+                val dy = ev.y - cy
+                val dist = Math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                if (dist < radius - strokeW * 0.9f) {
+                    if (selectedIdx >= 0) {
+                        selectedIdx = -1
+                        invalidate()
+                        onSelect?.invoke(-1)
+                    }
+                    return true
+                }
+                if (dist <= radius + strokeW * 1.1f) {
+                    var deg = Math.toDegrees(Math.atan2(dy.toDouble(), dx.toDouble())).toFloat() + 90f
+                    if (deg < 0f) deg += 360f
+                    var acc = 0f
+                    for (i in slices.indices) {
+                        val sw = slices[i].pct * 3.6f
+                        if (deg >= acc && deg <= acc + sw) {
+                            selectedIdx = if (selectedIdx == i) -1 else i
+                            invalidate()
+                            onSelect?.invoke(selectedIdx)
+                            return true
+                        }
+                        acc += sw
+                    }
+                }
+            }
+            return ev.actionMasked == MotionEvent.ACTION_DOWN || super.onTouchEvent(ev)
+        }
+    }
+
+    private inner class ReportTrendView : View(this@MainActivity) {
+        private var bars: List<RepBar> = emptyList()
+        private var barColor = DANGER
+        private var avgVal = 0.0
+        private var maxVal = 0.0
+        var selectedIdx = -1
+            private set
+        var onSelect: ((Int) -> Unit)? = null
+
+        private val barP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val avgP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = 0x55FFFFFF
+            strokeWidth = dp(1).toFloat()
+            pathEffect = android.graphics.DashPathEffect(floatArrayOf(dp(4).toFloat(), dp(4).toFloat()), 0f)
+        }
+        private val baseP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = 0x26FFFFFF
+            strokeWidth = dp(1).toFloat()
+        }
+        private val lblP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = SUB
+            typeface = fontReg
+            textSize = dp(10).toFloat()
+            textAlign = Paint.Align.CENTER
+        }
+        private val barRect = RectF()
+
+        fun setData(list: List<RepBar>, color: Int, avg: Double) {
+            bars = list
+            barColor = color
+            avgVal = avg
+            maxVal = 0.0
+            for (b in list) if (b.amount > maxVal) maxVal = b.amount
+            selectedIdx = -1
+            invalidate()
+        }
+
+        override fun onDraw(c: Canvas) {
+            val n = bars.size
+            if (n == 0) return
+            val padL = dp(6).toFloat()
+            val padR = dp(6).toFloat()
+            val padT = dp(12).toFloat()
+            val padB = dp(22).toFloat()
+            val chartW = (width - padL - padR).coerceAtLeast(1f)
+            val chartH = (height - padT - padB).coerceAtLeast(1f)
+            val baseY = padT + chartH
+
+            c.drawLine(padL, baseY, padL + chartW, baseY, baseP)
+
+            if (maxVal > 0.0 && avgVal > 0.0) {
+                val avgY = (baseY - (avgVal / maxVal).toFloat() * chartH).coerceIn(padT, baseY)
+                c.drawLine(padL, avgY, padL + chartW, avgY, avgP)
+            }
+
+            val step = chartW / n
+            val bw = (step * 0.62f).coerceIn(dp(3).toFloat(), dp(22).toFloat())
+            val rad = (bw * 0.35f).coerceAtMost(dp(5).toFloat())
+            val labelEvery = when {
+                n <= 12 -> 1
+                n <= 20 -> 3
+                else -> 5
+            }
+
+            for (i in 0 until n) {
+                val b = bars[i]
+                val cx = padL + step * (i + 0.5f)
+                val h = if (maxVal > 0.0 && b.amount > 0.0)
+                    ((b.amount / maxVal).toFloat() * chartH).coerceAtLeast(dp(3).toFloat())
+                else 0f
+                val isSel = i == selectedIdx
+                val isPeak = maxVal > 0.0 && b.amount == maxVal
+                if (h > 0f) {
+                    barP.color = barColor
+                    barP.alpha = when {
+                        selectedIdx >= 0 -> if (isSel) 255 else 85
+                        isPeak -> 255
+                        else -> 195
+                    }
+                    barRect.set(cx - bw * 0.5f, baseY - h, cx + bw * 0.5f, baseY)
+                    c.drawRoundRect(barRect, rad, rad, barP)
+                } else {
+                    barP.color = 0x22FFFFFF
+                    barRect.set(cx - bw * 0.5f, baseY - dp(2), cx + bw * 0.5f, baseY)
+                    c.drawRoundRect(barRect, rad, rad, barP)
+                }
+                if (b.axisLabel.isNotEmpty() && (i == 0 || i == n - 1 || i % labelEvery == 0)) {
+                    lblP.color = if (isSel) TEXT else SUB
+                    lblP.typeface = if (isSel) fontBold else fontReg
+                    c.drawText(b.axisLabel, cx, baseY + dp(15), lblP)
+                }
+            }
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            if (ev.actionMasked == MotionEvent.ACTION_UP && bars.isNotEmpty()) {
+                val padL = dp(6).toFloat()
+                val chartW = (width - padL * 2f).coerceAtLeast(1f)
+                val idx = (((ev.x - padL) / chartW) * bars.size).toInt().coerceIn(0, bars.size - 1)
+                selectedIdx = if (selectedIdx == idx) -1 else idx
+                invalidate()
+                onSelect?.invoke(selectedIdx)
+                return true
+            }
+            return ev.actionMasked == MotionEvent.ACTION_DOWN || super.onTouchEvent(ev)
+        }
+    }
+
+    private inner class ReportStripView : View(this@MainActivity) {
+        private var slices: List<RepSlice> = emptyList()
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+        init {
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(v: View, o: Outline) {
+                    o.setRoundRect(0, 0, v.width, v.height, v.height * 0.5f)
+                }
+            }
+        }
+
+        fun setSlices(list: List<RepSlice>) {
+            slices = list
+            invalidate()
+        }
+
+        override fun onDraw(c: Canvas) {
+            if (width <= 0 || height <= 0) return
+            p.color = 0x22FFFFFF
+            c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), p)
+            if (slices.isEmpty()) return
+            val gap = if (slices.size > 1) dp(2).toFloat() else 0f
+            var x = 0f
+            for (i in slices.indices) {
+                val sl = slices[i]
+                val w = (sl.pct / 100f) * width
+                if (w <= 0.5f) continue
+                p.color = sl.color
+                val right = if (i == slices.lastIndex) width.toFloat() else (x + w - gap).coerceAtLeast(x + 1f)
+                c.drawRect(x, 0f, right, height.toFloat(), p)
+                x += w
+            }
+        }
+    }
+
+    private fun openReportPeriodPicker(
+        isYear: Boolean,
+        keys: List<Int>,
+        selected: Int,
+        totals: Map<Int, Tot>,
+        onPick: (Int) -> Unit
+    ) {
+        val f = frame ?: return
+        if (sheet != null) return
+        val scrim = FrameLayout(this).apply {
+            setBackgroundColor(0xB3000000.toInt())
+            setOnClickListener { closeSheet() }
+        }
+        val sh = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(10), dp(18), dp(20))
+            background = sheetBg()
+            isClickable = true
+        }
+        sh.addView(
+            View(this).apply { background = box(BORDER) },
+            lp(dp(40), dp(4)).apply { gravity = Gravity.CENTER_HORIZONTAL; setMargins(0, 0, 0, dp(12)) }
+        )
+        sh.addView(
+            tv(if (isYear) "Select year" else "Select month", 18f, TEXT, true).apply { setPadding(dp(2), 0, 0, dp(8)) }
+        )
+        val mf = monthDateFmt()
+        val cal = Calendar.getInstance()
+        for (k in keys.asReversed()) {
+            val title = if (isYear) {
+                k.toString()
+            } else {
+                cal.set(k / 12, k % 12, 1, 12, 0, 0)
+                mf.format(cal.time)
+            }
+            val tot = totals[k] ?: Tot()
+            val sel = k == selected
+            val r = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(56)
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                background = withWinterOverlay(
+                    tap(if (sel) wFolder() else BG, if (sel) ACCENT else BORDER),
+                    frostAlpha = if (sel) 0.40f else 0.20f,
+                    drawRim = !sel
+                )
+                setOnClickListener {
+                    closeSheet()
+                    onPick(k)
+                }
+            }
+            r.addView(tv(title, 15.5f, if (sel) ACCENT else TEXT, true, true), lp(0, WRAP, 1f))
+            val sums = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.END
+            }
+            if (tot.exp > 0.0 || tot.inc == 0.0) {
+                sums.addView(tv("-${fmt(tot.exp)}", 13f, if (tot.exp > 0.0) DANGER else SUB, true, true))
+            }
+            if (tot.inc > 0.0) {
+                sums.addView(tv("+${fmt(tot.inc)}", 12.5f, ACCENT, true, true))
+            }
+            r.addView(sums, lp(WRAP, WRAP))
+            pressFx(r, 0.98f)
+            sh.addView(r, lp(MATCH, WRAP).apply { setMargins(0, dp(4), 0, dp(4)) })
+        }
+        val scroller = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(sh)
+        }
+        scrim.addView(scroller, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
+        f.addView(scrim, FrameLayout.LayoutParams(MATCH, MATCH))
+        sheet = scrim
+        sheetContent = sh
+        sheetBasePadB = dp(20)
+        applySheetInsets()
+    }
+
+    private fun buildReports(): View {
+        ensureAllTxLoaded()
+        val root = page()
+        pageTop(root, "Reports") { screen = 0; enter = 3; render() }
+
+        val cal = Calendar.getInstance()
+        val nowYear = cal.get(Calendar.YEAR)
+        val nowMonth = cal.get(Calendar.MONTH)
+        val nowKey = nowYear * 12 + nowMonth
+
+        // Collect all non-transfer, non-savings transactions once for fast in-place period/tab switches
+        val validTxs = ArrayList<Tx>(txs.size)
+        val monthTots = HashMap<Int, Tot>()
+        val yearTots = HashMap<Int, Tot>()
+        val monthSet = HashSet<Int>()
+        val yearSet = HashSet<Int>()
+        monthSet.add(nowKey)
+        yearSet.add(nowYear)
+        for (x in txs) {
+            if (x.to >= 0) continue
+            if (accOf(x.acc)?.sav == true) continue
+            validTxs.add(x)
+            cal.timeInMillis = x.t
+            val y = cal.get(Calendar.YEAR)
+            val mk = y * 12 + cal.get(Calendar.MONTH)
+            monthSet.add(mk)
+            yearSet.add(y)
+            val mt = monthTots.getOrPut(mk) { Tot() }
+            val yt = yearTots.getOrPut(y) { Tot() }
+            if (x.amt < 0) {
+                mt.exp += -x.amt
+                yt.exp += -x.amt
+            } else {
+                mt.inc += x.amt
+                yt.inc += x.amt
+            }
+        }
+        for (t in monthTots.values) { t.exp = r2(t.exp); t.inc = r2(t.inc) }
+        for (t in yearTots.values) { t.exp = r2(t.exp); t.inc = r2(t.inc) }
+        val availMonths = monthSet.sorted()
+        val availYears = yearSet.sorted()
+        if (repMonthKey !in monthSet) repMonthKey = availMonths.lastOrNull() ?: nowKey
+        if (repYear !in yearSet) repYear = availYears.lastOrNull() ?: nowYear
+
+        // Precompute template lookup maps (by id and by normalized name)
+        val tplById = HashMap<String, Tpl>(tpls.size * 2)
+        val tplByNorm = HashMap<String, Tpl>(tpls.size * 2)
+        for (t in tpls) {
+            tplById[t.id] = t
+            val nk = normKey(t.label)
+            if (nk.isNotEmpty() && nk !in tplByNorm) tplByNorm[nk] = t
+        }
+
+        val mf = monthDateFmt()
+        val df = txDateFmt()
+
+        // Helper for sleek segmented pill bars
+        fun segBar(labels: List<String>, activeIdx: () -> Int, onPick: (Int) -> Unit): Pair<LinearLayout, () -> Unit> {
+            val bar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                background = withWinterOverlay(box(wCard()), frostAlpha = 0.24f, drawRim = true)
+            }
+            val btns = ArrayList<TextView>(labels.size)
+            for (i in labels.indices) {
+                val b = tv(labels[i], 13f, SUB, true).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(dp(6), dp(9), dp(6), dp(9))
+                    setOnClickListener {
+                        if (activeIdx() != i) onPick(i)
+                    }
+                }
+                pressFx(b, 0.96f)
+                btns.add(b)
+                bar.addView(b, lp(0, WRAP, 1f))
+            }
+            val sync = {
+                val cur = activeIdx()
+                for (i in btns.indices) {
+                    val on = i == cur
+                    btns[i].setTextColor(if (on) TEXT else SUB)
+                    btns[i].background = if (on) GradientDrawable().apply {
+                        setColor(if (isWinter()) 0xFF23324D.toInt() else KEY)
+                        cornerRadius = dp(12).toFloat()
+                    } else null
+                }
+            }
+            sync()
+            return Pair(bar, sync)
+        }
+
+        val contentBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        // Period navigator row (<  Aralık 2026 ▾  >)
+        val navRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+            background = withWinterOverlay(box(wCard()), frostAlpha = 0.30f, drawRim = true)
+        }
+        val prevBtn = FrameLayout(this)
+        prevBtn.addView(chev(TEXT, 90f), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+        pressFx(prevBtn, 0.88f)
+        val periodLbl = tv("", 15.5f, TEXT, true, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(8), dp(4), dp(8))
+        }
+        val periodDrop = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        periodDrop.addView(periodLbl)
+        periodDrop.addView(chev(SUB, 0f), lp(dp(16), dp(16)))
+        pressFx(periodDrop, 0.96f)
+        val nextBtn = FrameLayout(this)
+        nextBtn.addView(chev(TEXT, 270f), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+        pressFx(nextBtn, 0.88f)
+        navRow.addView(prevBtn, lp(dp(40), dp(40)))
+        navRow.addView(periodDrop, lp(0, WRAP, 1f))
+        navRow.addView(nextBtn, lp(dp(40), dp(40)))
+
+        lateinit var syncPeriodTabs: () -> Unit
+        lateinit var refreshReport: () -> Unit
+
+        val (periodTabs, syncPT) = segBar(listOf("Month", "Year", "All"), { repPeriod }) {
+            repPeriod = it
+            syncPeriodTabs()
+            refreshReport()
+        }
+        syncPeriodTabs = syncPT
+
+        prevBtn.setOnClickListener {
+            if (repPeriod == 0) {
+                val idx = availMonths.indexOf(repMonthKey)
+                if (idx > 0) { repMonthKey = availMonths[idx - 1]; refreshReport() }
+            } else if (repPeriod == 1) {
+                val idx = availYears.indexOf(repYear)
+                if (idx > 0) { repYear = availYears[idx - 1]; refreshReport() }
+            }
+        }
+        nextBtn.setOnClickListener {
+            if (repPeriod == 0) {
+                val idx = availMonths.indexOf(repMonthKey)
+                if (idx in 0 until availMonths.lastIndex) { repMonthKey = availMonths[idx + 1]; refreshReport() }
+            } else if (repPeriod == 1) {
+                val idx = availYears.indexOf(repYear)
+                if (idx in 0 until availYears.lastIndex) { repYear = availYears[idx + 1]; refreshReport() }
+            }
+        }
+        periodDrop.setOnClickListener {
+            if (repPeriod == 0) {
+                openReportPeriodPicker(false, availMonths, repMonthKey, monthTots) {
+                    repMonthKey = it
+                    refreshReport()
+                }
+            } else if (repPeriod == 1) {
+                openReportPeriodPicker(true, availYears, repYear, yearTots) {
+                    repYear = it
+                    refreshReport()
+                }
+            }
+        }
+
+        root.addView(periodTabs, lp(MATCH, WRAP))
+        root.addView(navRow, lp(MATCH, WRAP).apply { setMargins(0, dp(8), 0, 0) })
+        root.addView(contentBox, lp(MATCH, WRAP).apply { setMargins(0, dp(10), 0, 0) })
+
+        refreshReport = rep@{
+            // Update period navigator bar
+            when (repPeriod) {
+                0 -> {
+                    navRow.visibility = View.VISIBLE
+                    cal.set(repMonthKey / 12, repMonthKey % 12, 1, 12, 0, 0)
+                    periodLbl.text = mf.format(cal.time)
+                    val idx = availMonths.indexOf(repMonthKey)
+                    prevBtn.alpha = if (idx > 0) 1f else 0.25f
+                    nextBtn.alpha = if (idx in 0 until availMonths.lastIndex) 1f else 0.25f
+                }
+                1 -> {
+                    navRow.visibility = View.VISIBLE
+                    periodLbl.text = repYear.toString()
+                    val idx = availYears.indexOf(repYear)
+                    prevBtn.alpha = if (idx > 0) 1f else 0.25f
+                    nextBtn.alpha = if (idx in 0 until availYears.lastIndex) 1f else 0.25f
+                }
+                else -> navRow.visibility = View.GONE
+            }
+
+            contentBox.removeAllViews()
+
+            // Filter transactions in the chosen period
+            val periodTxs = ArrayList<Tx>()
+            var sumExp = 0.0
+            var sumInc = 0.0
+            var cntExp = 0
+            var cntInc = 0
+            for (x in validTxs) {
+                val keep = when (repPeriod) {
+                    0 -> {
+                        cal.timeInMillis = x.t
+                        cal.get(Calendar.YEAR) * 12 + cal.get(Calendar.MONTH) == repMonthKey
+                    }
+                    1 -> {
+                        cal.timeInMillis = x.t
+                        cal.get(Calendar.YEAR) == repYear
+                    }
+                    else -> true
+                }
+                if (!keep) continue
+                periodTxs.add(x)
+                if (x.amt < 0) {
+                    sumExp += -x.amt
+                    cntExp++
+                } else {
+                    sumInc += x.amt
+                    cntInc++
+                }
+            }
+            sumExp = r2(sumExp)
+            sumInc = r2(sumInc)
+            val net = r2(sumInc - sumExp)
+
+            // 1. Hero Summary Card (Expense / Income / Net + ratio bar + Expense/Income focus toggle)
+            val sumCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                background = withWinterOverlay(box(wCard()), frostAlpha = 0.42f, drawRim = true)
+            }
+            val cols = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val colMaxW = (screenW() - dp(36) - dp(32) - dp(16)) / 3
+            fun statCol(lbl: String, v: Double, col: Int, align: Int): LinearLayout {
+                val c = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = align
+                }
+                c.addView(tv(lbl, 11.5f, SUB))
+                val vTv = tv(fmt(v), 17f, col, true, true).apply { setPadding(0, dp(3), 0, 0) }
+                fitText(vTv, 17f, 11.5f, colMaxW)
+                c.addView(vTv)
+                return c
+            }
+            cols.addView(statCol("Expenses", sumExp, if (sumExp > 0) DANGER else SUB, Gravity.START), lp(0, WRAP, 1f))
+            cols.addView(statCol("Incomes", sumInc, if (sumInc > 0) ACCENT else SUB, Gravity.CENTER_HORIZONTAL), lp(0, WRAP, 1f))
+            cols.addView(
+                statCol("Net", net, if (net > 0) ACCENT else if (net < 0) DANGER else SUB, Gravity.END),
+                lp(0, WRAP, 1f)
+            )
+            sumCard.addView(cols, lp(MATCH, WRAP))
+
+            // Dual ratio bar (Expense vs Income)
+            val totalFlow = sumExp + sumInc
+            if (totalFlow > 0.0) {
+                val strip = ReportStripView()
+                val expPct = ((sumExp / totalFlow) * 100.0).toFloat()
+                val incPct = 100f - expPct
+                val ratioSlices = ArrayList<RepSlice>(2)
+                if (expPct > 0f) ratioSlices.add(RepSlice("", sumExp, expPct, cntExp, DANGER, null))
+                if (incPct > 0f) ratioSlices.add(RepSlice("", sumInc, incPct, cntInc, ACCENT, null))
+                strip.setSlices(ratioSlices)
+                sumCard.addView(strip, lp(MATCH, dp(6)).apply { setMargins(0, dp(12), 0, 0) })
+            }
+
+            // Expense / Income active focus pills
+            val kindRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            fun kindPill(kindVal: Int, lbl: String, count: Int, accent: Int): View {
+                val on = repKind == kindVal
+                val p = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    background = GradientDrawable().apply {
+                        setColor(if (on) ((accent and 0x00FFFFFF) or 0x26000000) else if (isWinter()) 0xFF131D30.toInt() else KEY)
+                        cornerRadius = dp(11).toFloat()
+                        if (on) setStroke(dp(1), accent)
+                    }
+                    setOnClickListener {
+                        if (repKind != kindVal) {
+                            repKind = kindVal
+                            refreshReport()
+                        }
+                    }
+                }
+                p.addView(tv(lbl, 13f, if (on) accent else SUB, true))
+                p.addView(tv(" · $count", 12f, if (on) TEXT else SUB, false, true))
+                pressFx(p, 0.96f)
+                return p
+            }
+            kindRow.addView(kindPill(1, "Expense", cntExp, DANGER), lp(0, WRAP, 1f).apply { setMargins(0, 0, dp(4), 0) })
+            kindRow.addView(kindPill(0, "Income", cntInc, ACCENT), lp(0, WRAP, 1f).apply { setMargins(dp(4), 0, 0, 0) })
+            sumCard.addView(kindRow, lp(MATCH, WRAP).apply { setMargins(0, dp(12), 0, 0) })
+            contentBox.addView(sumCard, lp(MATCH, WRAP))
+
+            // Transactions for selected kind (Expense or Income)
+            val activeTxs = ArrayList<Tx>()
+            var activeTotal = 0.0
+            for (x in periodTxs) {
+                val match = if (repKind == 1) x.amt < 0 else x.amt >= 0
+                if (match) {
+                    activeTxs.add(x)
+                    activeTotal += Math.abs(x.amt)
+                }
+            }
+            activeTotal = r2(activeTotal)
+            activeTxs.sortByDescending { it.t }
+
+            if (activeTxs.isEmpty()) {
+                val emptyCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(20), dp(36), dp(20), dp(36))
+                    background = withWinterOverlay(box(wCard()), frostAlpha = 0.28f, drawRim = true)
+                }
+                emptyCard.addView(tv("No data for this period", 15f, SUB, true))
+                contentBox.addView(emptyCard, lp(MATCH, WRAP).apply { setMargins(0, dp(12), 0, 0) })
+                return@rep
+            }
+
+            // Build breakdown groups based on repBreak (0 = Categories, 1 = Templates, 2 = Names)
+            class AccBucket(
+                var total: Double = 0.0,
+                val list: ArrayList<Tx> = ArrayList(),
+                val labelCounts: HashMap<String, Int> = HashMap(),
+                val labelLatest: HashMap<String, Long> = HashMap(),
+                var liveTpl: Tpl? = null,
+                var fixedLabel: String? = null,
+                var isDeletedTpl: Boolean = false,
+                var isNonTpl: Boolean = false
+            )
+
+            val buckets = HashMap<String, AccBucket>()
+            for (x in activeTxs) {
+                val mag = Math.abs(x.amt)
+                when (repBreak) {
+                    0 -> { // Categories
+                        val cname = catName(x.cat)
+                        val key = if (cname != null) "c:${x.cat}" else "c:__none"
+                        val b = buckets.getOrPut(key) {
+                            AccBucket(
+                                fixedLabel = cname ?: s("Uncategorized"),
+                                isNonTpl = cname == null
+                            )
+                        }
+                        b.total += mag
+                        b.list.add(x)
+                    }
+                    1 -> { // Templates (smart hybrid: live tpl id survives rename; deleted & ASCII/Turkish variants merge via normKey)
+                        val liveById = if (x.tpl.isNotEmpty()) tplById[x.tpl] else null
+                        val nk = normKey(x.label)
+                        val liveByName = if (liveById == null && nk.isNotEmpty()) tplByNorm[nk] else null
+                        val live = liveById ?: liveByName
+                        if (live != null) {
+                            val key = "t:" + (normKey(live.label).ifEmpty { live.id })
+                            val b = buckets.getOrPut(key) { AccBucket(liveTpl = live, fixedLabel = live.label) }
+                            if (b.liveTpl == null) { b.liveTpl = live; b.fixedLabel = live.label }
+                            b.total += mag
+                            b.list.add(x)
+                        } else if (x.tpl.isNotEmpty()) {
+                            val key = "t:" + (nk.ifEmpty { x.tpl })
+                            val b = buckets.getOrPut(key) { AccBucket(isDeletedTpl = true) }
+                            b.total += mag
+                            b.list.add(x)
+                            val clean = x.label.trim().ifEmpty { s("Untitled") }
+                            b.labelCounts[clean] = (b.labelCounts[clean] ?: 0) + 1
+                            if (x.t > (b.labelLatest[clean] ?: 0L)) b.labelLatest[clean] = x.t
+                        } else {
+                            val b = buckets.getOrPut("t:__manual") {
+                                AccBucket(fixedLabel = s("Non-template"), isNonTpl = true)
+                            }
+                            b.total += mag
+                            b.list.add(x)
+                        }
+                    }
+                    else -> { // Names (all transactions grouped by Turkish + Latin normalized key)
+                        val nk = normKey(x.label)
+                        val key = if (nk.isNotEmpty()) "n:$nk" else "n:__empty"
+                        val b = buckets.getOrPut(key) {
+                            AccBucket(
+                                liveTpl = if (nk.isNotEmpty()) tplByNorm[nk] else null,
+                                fixedLabel = if (nk.isEmpty()) s("Untitled") else null,
+                                isNonTpl = nk.isEmpty()
+                            )
+                        }
+                        b.total += mag
+                        b.list.add(x)
+                        if (nk.isNotEmpty()) {
+                            val clean = x.label.trim()
+                            b.labelCounts[clean] = (b.labelCounts[clean] ?: 0) + 1
+                            if (x.t > (b.labelLatest[clean] ?: 0L)) b.labelLatest[clean] = x.t
+                        }
+                    }
+                }
+            }
+
+            // Sort buckets descending by total, keeping muted ("Uncategorized" / "Non-template") at the end if desired
+            val sortedEntries = buckets.entries.sortedWith(
+                compareBy<Map.Entry<String, AccBucket>> { it.value.isNonTpl }
+                    .thenByDescending { it.value.total }
+                    .thenByDescending { it.value.list.size }
+            )
+            val groups = ArrayList<RepGroup>(sortedEntries.size)
+            var colorIdx = 0
+            for ((k, b) in sortedEntries) {
+                val tot = r2(b.total)
+                val pct = if (activeTotal > 0.0) ((tot / activeTotal) * 100.0).toFloat() else 0f
+                val lbl = when {
+                    b.liveTpl != null -> b.liveTpl!!.label
+                    b.fixedLabel != null -> b.fixedLabel!!
+                    else -> pickDisplayLabel(b.labelCounts, b.labelLatest).ifEmpty { s("Untitled") }
+                }
+                val col = if (b.isNonTpl) REPORT_MUTED else reportColorFor(b.liveTpl, colorIdx++)
+                val badge = if (b.isDeletedTpl && b.liveTpl == null) s("Deleted") else null
+                groups.add(RepGroup(k, lbl, tot, pct, col, b.list, badge, b.isNonTpl))
+            }
+
+            // Prepare Donut slices (top 7 + merged "Other" if more)
+            val slices = ArrayList<RepSlice>()
+            val maxSlices = 7
+            if (groups.size <= maxSlices) {
+                for (g in groups) slices.add(RepSlice(g.label, g.total, g.pct, g.txs.size, g.color, g.key))
+            } else {
+                for (i in 0 until maxSlices - 1) {
+                    val g = groups[i]
+                    slices.add(RepSlice(g.label, g.total, g.pct, g.txs.size, g.color, g.key))
+                }
+                var restAmt = 0.0
+                var restCnt = 0
+                for (i in (maxSlices - 1) until groups.size) {
+                    restAmt += groups[i].total
+                    restCnt += groups[i].txs.size
+                }
+                restAmt = r2(restAmt)
+                val restPct = if (activeTotal > 0.0) ((restAmt / activeTotal) * 100.0).toFloat() else 0f
+                slices.add(RepSlice(s("Other"), restAmt, restPct, restCnt, REPORT_MUTED, null))
+            }
+
+            // 2. Visual Chart Card (Donut | Trend | Insights)
+            val chartCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(14), dp(14), dp(14))
+                background = withWinterOverlay(box(wCard()), frostAlpha = 0.36f, drawRim = true)
+            }
+            val (chartTabs, _) = segBar(listOf("Donut", "Trend", "Insights"), { repChart }) {
+                repChart = it
+                refreshReport()
+            }
+            chartCard.addView(chartTabs, lp(MATCH, WRAP))
+
+            var donutRef: ReportDonutView? = null
+            when (repChart) {
+                0 -> { // Donut Chart
+                    val dv = ReportDonutView()
+                    dv.setData(
+                        slices,
+                        s(if (repKind == 1) "Total expense" else "Total income"),
+                        fmt(activeTotal),
+                        cnt(activeTxs.size, "transaction")
+                    )
+                    donutRef = dv
+                    chartCard.addView(dv, lp(MATCH, dp(216)).apply { setMargins(0, dp(8), 0, dp(2)) })
+                }
+                1 -> { // Trend Bar Chart (Daily in Month, Monthly in Year, Yearly/Recent Months in All)
+                    val bars = ArrayList<RepBar>()
+                    var avgVal = 0.0
+                    val kindColor = if (repKind == 1) DANGER else ACCENT
+                    when (repPeriod) {
+                        0 -> {
+                            val y = repMonthKey / 12
+                            val m = repMonthKey % 12
+                            cal.set(y, m, 1, 12, 0, 0)
+                            val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+                            val sums = DoubleArray(maxDay)
+                            val cnts = IntArray(maxDay)
+                            for (x in activeTxs) {
+                                cal.timeInMillis = x.t
+                                val d = (cal.get(Calendar.DAY_OF_MONTH) - 1).coerceIn(0, maxDay - 1)
+                                sums[d] += Math.abs(x.amt)
+                                cnts[d]++
+                            }
+                            val mShort = shortMonthName(m)
+                            for (d in 0 until maxDay) {
+                                bars.add(RepBar("${d + 1}", "${d + 1} $mShort", r2(sums[d]), cnts[d]))
+                            }
+                            val elapsed = if (repMonthKey == nowKey) Calendar.getInstance().get(Calendar.DAY_OF_MONTH).coerceAtLeast(1) else maxDay
+                            avgVal = r2(activeTotal / elapsed)
+                        }
+                        1 -> {
+                            val sums = DoubleArray(12)
+                            val cnts = IntArray(12)
+                            for (x in activeTxs) {
+                                cal.timeInMillis = x.t
+                                val m = cal.get(Calendar.MONTH).coerceIn(0, 11)
+                                sums[m] += Math.abs(x.amt)
+                                cnts[m]++
+                            }
+                            for (m in 0 until 12) {
+                                val sn = shortMonthName(m)
+                                bars.add(RepBar(sn, "$sn $repYear", r2(sums[m]), cnts[m]))
+                            }
+                            val elapsed = if (repYear == nowYear) (nowMonth + 1) else 12
+                            avgVal = r2(activeTotal / elapsed)
+                        }
+                        else -> {
+                            if (availYears.size >= 2) {
+                                val sums = HashMap<Int, Double>()
+                                val cnts = HashMap<Int, Int>()
+                                for (x in activeTxs) {
+                                    cal.timeInMillis = x.t
+                                    val y = cal.get(Calendar.YEAR)
+                                    sums[y] = (sums[y] ?: 0.0) + Math.abs(x.amt)
+                                    cnts[y] = (cnts[y] ?: 0) + 1
+                                }
+                                for (y in availYears) {
+                                    bars.add(RepBar("$y", "$y", r2(sums[y] ?: 0.0), cnts[y] ?: 0))
+                                }
+                                avgVal = r2(activeTotal / availYears.size.coerceAtLeast(1))
+                            } else {
+                                val showMonths = availMonths.takeLast(12)
+                                val sums = HashMap<Int, Double>()
+                                val cnts = HashMap<Int, Int>()
+                                for (x in activeTxs) {
+                                    cal.timeInMillis = x.t
+                                    val mk = cal.get(Calendar.YEAR) * 12 + cal.get(Calendar.MONTH)
+                                    sums[mk] = (sums[mk] ?: 0.0) + Math.abs(x.amt)
+                                    cnts[mk] = (cnts[mk] ?: 0) + 1
+                                }
+                                for (mk in showMonths) {
+                                    val sn = shortMonthName(mk % 12)
+                                    bars.add(RepBar(sn, "$sn ${mk / 12}", r2(sums[mk] ?: 0.0), cnts[mk] ?: 0))
+                                }
+                                avgVal = r2(activeTotal / showMonths.size.coerceAtLeast(1))
+                            }
+                        }
+                    }
+
+                    val avgLbl = s(if (repPeriod == 0) "Daily avg" else "Monthly avg")
+                    val infoTv = tv("$avgLbl: ${fmt(avgVal)} · ${s("Tap a bar to inspect")}", 12f, SUB, false, true).apply {
+                        gravity = Gravity.CENTER
+                        setPadding(0, dp(10), 0, dp(4))
+                    }
+                    val tvChart = ReportTrendView()
+                    tvChart.setData(bars, kindColor, avgVal)
+                    tvChart.onSelect = { idx ->
+                        val b = bars.getOrNull(idx)
+                        if (b == null) {
+                            infoTv.text = "$avgLbl: ${fmt(avgVal)} · ${s("Tap a bar to inspect")}"
+                            infoTv.setTextColor(SUB)
+                        } else {
+                            infoTv.text = "${b.fullLabel}  ·  ${fmt(b.amount)} (${cnt(b.count, "transaction")})"
+                            infoTv.setTextColor(TEXT)
+                        }
+                    }
+                    chartCard.addView(infoTv, lp(MATCH, WRAP))
+                    chartCard.addView(tvChart, lp(MATCH, dp(176)).apply { setMargins(0, dp(2), 0, dp(2)) })
+                }
+                else -> { // Insights View (Stacked Strip + 2x2 Smart Metrics)
+                    val strip = ReportStripView()
+                    strip.setSlices(slices)
+                    chartCard.addView(strip, lp(MATCH, dp(11)).apply { setMargins(0, dp(14), 0, dp(14)) })
+
+                    // Compute key metrics
+                    val avgTitle: String
+                    val avgAmount: Double
+                    when (repPeriod) {
+                        0 -> {
+                            avgTitle = "Daily avg"
+                            val calM = Calendar.getInstance()
+                            calM.set(repMonthKey / 12, repMonthKey % 12, 1, 12, 0, 0)
+                            val days = if (repMonthKey == nowKey) Calendar.getInstance().get(Calendar.DAY_OF_MONTH).coerceAtLeast(1)
+                            else calM.getActualMaximum(Calendar.DAY_OF_MONTH)
+                            avgAmount = r2(activeTotal / days)
+                        }
+                        1 -> {
+                            avgTitle = "Monthly avg"
+                            val mos = if (repYear == nowYear) (nowMonth + 1) else 12
+                            avgAmount = r2(activeTotal / mos)
+                        }
+                        else -> {
+                            avgTitle = "Monthly avg"
+                            val mos = availMonths.size.coerceAtLeast(1)
+                            avgAmount = r2(activeTotal / mos)
+                        }
+                    }
+
+                    val biggest = activeTxs.maxByOrNull { Math.abs(it.amt) }
+                    val topFreq = groups.filter { !it.isMuted }.maxByOrNull { it.txs.size } ?: groups.firstOrNull()
+                    val savRate = if (sumInc > 0.0) (((sumInc - sumExp) / sumInc) * 100.0).toFloat() else null
+
+                    fun metricBox(title: String, value: String, sub: String, valCol: Int = TEXT): LinearLayout {
+                        val m = LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setPadding(dp(12), dp(10), dp(12), dp(10))
+                            background = GradientDrawable().apply {
+                                setColor(if (isWinter()) 0xFF131D30.toInt() else KEY)
+                                cornerRadius = dp(12).toFloat()
+                            }
+                        }
+                        m.addView(tv(title, 11f, SUB))
+                        val vt = tv(value, 15.5f, valCol, true, true).apply {
+                            setPadding(0, dp(3), 0, dp(2))
+                            maxLines = 1
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                        }
+                        m.addView(vt)
+                        m.addView(tv(sub, 11.5f, SUB, false, true).apply {
+                            maxLines = 1
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                        })
+                        return m
+                    }
+
+                    val r1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    r1.addView(
+                        metricBox(avgTitle, fmt(avgAmount), cnt(activeTxs.size, "transaction")),
+                        lp(0, WRAP, 1f).apply { setMargins(0, 0, dp(4), 0) }
+                    )
+                    r1.addView(
+                        metricBox(
+                            "Highest",
+                            biggest?.let { fmt(Math.abs(it.amt)) } ?: "—",
+                            biggest?.label?.ifEmpty { s("Untitled") } ?: "—",
+                            if (repKind == 1) DANGER else ACCENT
+                        ),
+                        lp(0, WRAP, 1f).apply { setMargins(dp(4), 0, 0, 0) }
+                    )
+                    val r2Row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    r2Row.addView(
+                        metricBox(
+                            "Most frequent",
+                            topFreq?.label ?: "—",
+                            topFreq?.let { "${cnt(it.txs.size, "transaction")} · ${fmt(it.total)}" } ?: "—"
+                        ),
+                        lp(0, WRAP, 1f).apply { setMargins(0, 0, dp(4), 0) }
+                    )
+                    r2Row.addView(
+                        metricBox(
+                            "Savings rate",
+                            if (savRate != null) fmtPct(savRate) else "—",
+                            if (savRate != null) "Net ${fmt(net)}" else s("Incomes") + ": ${fmt(0.0)}",
+                            if (savRate != null && savRate >= 0f) ACCENT else if (savRate != null) DANGER else SUB
+                        ),
+                        lp(0, WRAP, 1f).apply { setMargins(dp(4), 0, 0, 0) }
+                    )
+                    chartCard.addView(r1, lp(MATCH, WRAP))
+                    chartCard.addView(r2Row, lp(MATCH, WRAP).apply { setMargins(0, dp(8), 0, 0) })
+                }
+            }
+            contentBox.addView(chartCard, lp(MATCH, WRAP).apply { setMargins(0, dp(10), 0, 0) })
+
+            // 3. Breakdown Section (Categories | Templates | Names)
+            val (breakTabs, _) = segBar(listOf("Categories", "Templates", "Names"), { repBreak }) {
+                repBreak = it
+                refreshReport()
+            }
+            contentBox.addView(breakTabs, lp(MATCH, WRAP).apply { setMargins(0, dp(14), 0, dp(8)) })
+
+            val listHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            contentBox.addView(listHost, lp(MATCH, WRAP))
+
+            val sliceIdxByKey = HashMap<String, Int>()
+            slices.forEachIndexed { idx, sl -> sl.groupKey?.let { sliceIdxByKey[it] = idx } }
+
+            for (g in groups) {
+                var open = false
+                var shownCnt = 15
+                val itemWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(14), dp(12), dp(14), dp(11))
+                    background = withWinterOverlay(tap(wCard()), frostAlpha = 0.30f, drawRim = true)
+                }
+
+                val topLine = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val dot = View(this).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(g.color)
+                    }
+                }
+                topLine.addView(dot, lp(dp(10), dp(10)).apply { setMargins(0, 0, dp(10), 0) })
+
+                val leftCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                val nameRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                nameRow.addView(
+                    tv(g.label, 14.5f, if (g.isMuted) SUB else TEXT, true, true).apply {
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    },
+                    lp(WRAP, WRAP)
+                )
+                if (g.badge != null) {
+                    nameRow.addView(
+                        tv(g.badge, 10f, SUB, true, true).apply {
+                            setPadding(dp(6), dp(2), dp(6), dp(2))
+                            background = GradientDrawable().apply {
+                                setColor(if (isWinter()) 0xFF1F2D45.toInt() else KEY)
+                                cornerRadius = dp(6).toFloat()
+                            }
+                        },
+                        lp(WRAP, WRAP).apply { setMargins(dp(6), 0, 0, 0) }
+                    )
+                }
+                leftCol.addView(nameRow)
+                val avgItem = r2(g.total / g.txs.size.coerceAtLeast(1))
+                leftCol.addView(
+                    tv("${cnt(g.txs.size, "transaction")} · ${s("avg")} ${fmt(avgItem)}", 11.5f, SUB, false, true)
+                )
+                topLine.addView(leftCol, lp(0, WRAP, 1f).apply { setMargins(0, 0, dp(8), 0) })
+
+                val rightCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.END
+                }
+                rightCol.addView(tv(fmt(g.total), 14.5f, TEXT, true, true))
+                rightCol.addView(tv(fmtPct(g.pct), 11.5f, SUB, false, true))
+                topLine.addView(rightCol, lp(WRAP, WRAP))
+
+                val chevIv = chev(SUB, 0f)
+                topLine.addView(chevIv, lp(dp(16), dp(16)).apply { setMargins(dp(8), 0, 0, 0) })
+                card.addView(topLine, lp(MATCH, WRAP))
+
+                // Crisp proportional progress bar
+                val barTrack = FrameLayout(this).apply {
+                    background = GradientDrawable().apply {
+                        setColor(0x1CFFFFFF)
+                        cornerRadius = dp(3).toFloat()
+                    }
+                }
+                val barFill = View(this).apply {
+                    background = GradientDrawable().apply {
+                        setColor(g.color)
+                        cornerRadius = dp(3).toFloat()
+                    }
+                }
+                val frac = (g.pct / 100f).coerceIn(0.015f, 1f)
+                barTrack.addView(barFill, FrameLayout.LayoutParams(0, dp(4)))
+                barTrack.post {
+                    val fw = (barTrack.width * frac).toInt().coerceAtLeast(dp(4))
+                    val p0 = barFill.layoutParams
+                    if (p0.width != fw) {
+                        p0.width = fw
+                        barFill.layoutParams = p0
+                    }
+                }
+                card.addView(barTrack, lp(MATCH, dp(4)).apply { setMargins(0, dp(9), 0, 0) })
+
+                val detailBox = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    visibility = View.GONE
+                    setPadding(dp(8), dp(2), dp(2), dp(4))
+                }
+
+                fun populateDetails() {
+                    detailBox.removeAllViews()
+                    val limit = Math.min(shownCnt, g.txs.size)
+                    for (i in 0 until limit) {
+                        val tx = g.txs[i]
+                        val row = LinearLayout(this).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPadding(dp(12), dp(8), dp(12), dp(8))
+                            background = withWinterOverlay(tap(wFolder()), frostAlpha = 0.16f, drawRim = false)
+                            setOnClickListener { openTxEditor(tx) }
+                        }
+                        val tl = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                        val accNm = accOf(tx.acc)?.name ?: ""
+                        val dateStr = df.format(Date(tx.t))
+                        tl.addView(tv(tx.label.ifEmpty { s("Untitled") }, 13.5f, TEXT, true, true))
+                        tl.addView(tv(if (accNm.isNotEmpty()) "$dateStr · $accNm" else dateStr, 11f, SUB, false, true))
+                        row.addView(tl, lp(0, WRAP, 1f).apply { setMargins(0, 0, dp(8), 0) })
+                        row.addView(
+                            tv(fmt(tx.amt), 13.5f, if (tx.amt < 0) DANGER else ACCENT, true, true)
+                        )
+                        pressFx(row, 0.98f)
+                        detailBox.addView(row, lp(MATCH, WRAP).apply { setMargins(0, dp(3), 0, 0) })
+                    }
+                    val left = g.txs.size - limit
+                    if (left > 0) {
+                        val moreTxt = if (lang == "tr") "Daha fazla göster ($left kaldı)" else "Show more ($left left)"
+                        val moreBtn = tv(moreTxt, 12.5f, ACCENT, true, true).apply {
+                            gravity = Gravity.CENTER
+                            setPadding(0, dp(9), 0, dp(9))
+                            background = tap(wFolder())
+                            setOnClickListener {
+                                shownCnt = g.txs.size
+                                populateDetails()
+                            }
+                        }
+                        pressFx(moreBtn, 0.97f)
+                        detailBox.addView(moreBtn, lp(MATCH, WRAP).apply { setMargins(0, dp(4), 0, 0) })
+                    }
+                }
+
+                card.setOnClickListener {
+                    open = !open
+                    if (open) {
+                        populateDetails()
+                        detailBox.visibility = View.VISIBLE
+                        chevIv.animate().rotation(180f).setDuration(180L).setInterpolator(easeIO).start()
+                        donutRef?.let { dv ->
+                            val si = sliceIdxByKey[g.key] ?: if (slices.size > maxSlices - 1) slices.lastIndex else -1
+                            if (si >= 0) dv.selectIndex(si)
+                        }
+                    } else {
+                        detailBox.visibility = View.GONE
+                        detailBox.removeAllViews()
+                        chevIv.animate().rotation(0f).setDuration(180L).setInterpolator(easeIO).start()
+                    }
+                }
+                pressFx(card, 0.98f)
+                itemWrap.addView(card, lp(MATCH, WRAP))
+                itemWrap.addView(detailBox, lp(MATCH, WRAP))
+                listHost.addView(itemWrap, lp(MATCH, WRAP).apply { setMargins(0, dp(4), 0, dp(4)) })
+            }
+        }
+
+        refreshReport()
         return root
     }
 
