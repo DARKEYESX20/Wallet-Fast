@@ -4637,17 +4637,14 @@ class MainActivity : Activity() {
                         setPadding(dp(12), dp(10), dp(12), dp(10))
                         background = RippleDrawable(ColorStateList.valueOf(0x26FFFFFF), txBox(KEY), null)
                         setOnClickListener {
-                            val curLim = shown[key] ?: PAGE
-                            val nextLim = if (curLim < PAGE * 2) PAGE * 2 else Int.MAX_VALUE
-                            shown[key] = nextLim
+                            shown[key] = Int.MAX_VALUE   // show everything in this month in-place
                             var mNow = ensureHistory()[key] ?: return@setOnClickListener
-                            if (!allTxLoaded && mNow.list.size < Math.min(mNow.totalCount, nextLim)) {
+                            if (!allTxLoaded && mNow.list.size < mNow.totalCount) {
                                 ensureAllTxLoaded()
                                 mNow = ensureHistory()[key] ?: return@setOnClickListener
                             }
                             val start = rowsBox.childCount
-                            val end = Math.min(mNow.list.size, nextLim)
-                            for (i in start until end) {
+                            for (i in start until mNow.list.size) {
                                 rowsBox.addView(txRow(mNow.list[i], df), lp(MATCH, WRAP).apply { setMargins(indent - dp(1), dp(4), -dp(1), 0) })
                             }
                             refreshFooter()
@@ -4680,17 +4677,34 @@ class MainActivity : Activity() {
             }
             headerUi = ui
             // Hold any month (in normal or edit mode) to delete everything in it
-            ui.view.isHapticFeedbackEnabled = false
-            ui.view.setOnLongClickListener {
+            val openMonthDel = {
                 buzz()
                 ensureAllTxLoaded()
-                val mNow = ensureHistory()[key] ?: return@setOnLongClickListener true
-                requestDeleteMonth(key, title, mNow.list)
+                val mNow = ensureHistory()[key]
+                if (mNow != null) requestDeleteMonth(key, title, mNow.list)
+            }
+            ui.view.isHapticFeedbackEnabled = false
+            ui.view.setOnLongClickListener {
+                openMonthDel()
                 true
             }
-            if (edit) jiggle(ui.view, 0.6f)
+            val rowItem: View = if (edit) {
+                val h = FrameLayout(this).apply { clipChildren = false }
+                h.addView(ui.view, FrameLayout.LayoutParams(MATCH, WRAP))
+                h.addView(
+                    delBadge { openMonthDel() },
+                    FrameLayout.LayoutParams(dp(32), dp(32), Gravity.TOP or Gravity.END).apply {
+                        topMargin = -dp(4)
+                        rightMargin = -dp(4)
+                    }
+                )
+                jiggle(h, 0.6f)
+                h
+            } else {
+                ui.view
+            }
             // Month card is slightly wider than its child transactions (-6dp vs -1dp into the 18dp page padding)
-            host.addView(ui.view, lp(MATCH, WRAP).apply { setMargins(indent - dp(6), dp(6), -dp(6), 0) })
+            host.addView(rowItem, lp(MATCH, WRAP).apply { setMargins(indent - dp(6), dp(6), -dp(6), 0) })
             host.addView(body, lp(MATCH, WRAP))
             if (isOpen) populateRows()
             homeMonthUi[key] = MonthUi(key, indent, ui, body, rowsBox, footerBox, refreshFooter)
