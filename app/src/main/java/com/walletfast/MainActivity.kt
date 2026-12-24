@@ -640,14 +640,16 @@ class MainActivity : Activity() {
         private val skyP = Paint(Paint.ANTI_ALIAS_FLAG)
         private var skyH = 0f
         private var lastH = -1
+        private var lastTop = -1
 
         override fun draw(c: Canvas) {
             val w = bounds.width().toFloat()
             val h = bounds.height().toFloat()
             if (w <= 0f || h <= 0f) return
-            if (bounds.height() != lastH) {
+            if (bounds.height() != lastH || insetTop != lastTop) {
                 lastH = bounds.height()
-                skyH = Math.min(h, 270f * resources.displayMetrics.density)
+                lastTop = insetTop
+                skyH = Math.min(h, 270f * resources.displayMetrics.density + insetTop)
                 skyP.shader = LinearGradient(
                     0f, 0f, 0f, skyH,
                     intArrayOf(0xFF0E1728.toInt(), 0xFF090E18.toInt(), 0x00070708),
@@ -901,6 +903,12 @@ class MainActivity : Activity() {
             } else {
                 f.setBackgroundColor(BG)
             }
+        }
+        if (android.os.Build.VERSION.SDK_INT < 30) {
+            @Suppress("DEPRECATION")
+            window.statusBarColor = if (on) 0xFF0E1728.toInt() else BG
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = wNavBg()
         }
         snowBack?.setActive(on)
         snowFront?.setActive(on)
@@ -1563,6 +1571,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        setupEdgeToEdge()
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         fontReg = resources.getFont(R.font.open_sans_regular)
         fontBold = resources.getFont(R.font.open_sans_bold)
@@ -3146,7 +3155,9 @@ class MainActivity : Activity() {
         }
         f.addView(
             t,
-            FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = if (screen == 0 && !edit) dp(112) else dp(88) }
+            FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                bottomMargin = (if (screen == 0 && !edit) dp(112) else dp(88)) + insetBottom
+            }
         )
         t.animate().alpha(1f).translationY(0f).setDuration(DUR).setInterpolator(ease).start()
         t.postDelayed({
@@ -3158,7 +3169,7 @@ class MainActivity : Activity() {
 
     private fun page() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(18), dp(14), dp(18), dp(48))
+        setPadding(dp(18), dp(14), dp(18), dp(48) + if (screen != 0) insetBottom else 0)
         clipToPadding = false
         clipChildren = false
     }
@@ -3201,11 +3212,56 @@ class MainActivity : Activity() {
 
     private fun toggle(on: Boolean, change: (Boolean) -> Unit): View = switchCtl(on, change).view
 
-    // ---------- screen ----------
+    // ---------- screen & edge-to-edge (API 30+ full edge-to-edge; API 26-29 safe system bars) ----------
 
     private var sv: ScrollView? = null
     private var navHost: FrameLayout? = null
+    private var navBarView: View? = null
     private var shownKey = -1
+    private var insetTop = 0
+    private var insetBottom = 0
+    private var imeBottom = 0
+    private var sheetContent: View? = null
+    private var sheetBasePadB = 0
+    private var overContent: View? = null
+    private var overBasePadB = 0
+
+    private fun setupEdgeToEdge() {
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            val lp = window.attributes
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            window.attributes = lp
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+            @Suppress("DEPRECATION")
+            window.statusBarColor = 0
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = 0
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
+    }
+
+    private fun applyScrimInsets(scrim: View?, content: View?, basePadB: Int) {
+        if (scrim == null || scrim === addMenu) return
+        val ime = imeBottom
+        scrim.setPadding(0, insetTop, 0, ime)
+        content?.setPadding(
+            content.paddingLeft, content.paddingTop, content.paddingRight,
+            if (ime > 0) basePadB else basePadB + insetBottom
+        )
+    }
+
+    private fun applySheetInsets() {
+        applyScrimInsets(sheet, sheetContent, sheetBasePadB)
+        applyScrimInsets(over, overContent, overBasePadB)
+    }
+
+    private fun applyPageBottomInset() {
+        val p = sv?.getChildAt(0) ?: return
+        p.setPadding(p.paddingLeft, p.paddingTop, p.paddingRight, dp(48) + if (screen != 0) insetBottom else 0)
+    }
 
     // the frame, scroll area and nav slot are built once and stay on screen
     private fun buildFrame() {
@@ -3216,7 +3272,11 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
         }
-        val s = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        val s = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            clipToPadding = false
+            setPadding(0, insetTop, 0, 0)
+        }
         val nav = FrameLayout(this).apply { clipChildren = false }
         col.addView(s, lp(MATCH, 0, 1f))
         col.addView(nav, lp(MATCH, WRAP))
@@ -3233,7 +3293,38 @@ class MainActivity : Activity() {
         snowFront = sf
         successFx = sfx
         updateWinterChrome()
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            f.setOnApplyWindowInsetsListener { _, insets ->
+                val sys = insets.getInsets(
+                    android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout()
+                )
+                val ime = insets.getInsets(android.view.WindowInsets.Type.ime())
+                val sysChanged = sys.top != insetTop || sys.bottom != insetBottom
+                val imeChanged = ime.bottom != imeBottom
+                insetTop = sys.top
+                insetBottom = sys.bottom
+                imeBottom = ime.bottom
+                if (sysChanged) {
+                    s.setPadding(0, insetTop, 0, 0)
+                    navBarView?.setPadding(0, 0, 0, insetBottom)
+                    applyPageBottomInset()
+                    winterSky?.invalidateSelf()
+                }
+                if (sysChanged || imeChanged) {
+                    applySheetInsets()
+                }
+                android.view.WindowInsets.CONSUMED
+            }
+        }
         setContentView(f)
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.setSystemBarsAppearance(
+                0,
+                android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                        android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            )
+            f.requestApplyInsets()
+        }
     }
 
     // only the content is rebuilt, so the scroll position stays where it was
@@ -3308,6 +3399,7 @@ class MainActivity : Activity() {
         }
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, insetBottom)
             if (win) {
                 background = LayerDrawable(
                     arrayOf(
@@ -3319,6 +3411,7 @@ class MainActivity : Activity() {
                 setBackgroundColor(BG)
             }
         }
+        navBarView = bar
         fun item(idx: Int, icon: Int, label: String) {
             val sel = tab == idx
             val c = if (sel) ACCENT else SUB
@@ -6565,6 +6658,9 @@ class MainActivity : Activity() {
         scroller.translationY = dp(48).toFloat()
         f.addView(scrim, FrameLayout.LayoutParams(MATCH, MATCH))
         sheet = scrim
+        sheetContent = sh
+        sheetBasePadB = dp(16)
+        applySheetInsets()
         scrim.animate().alpha(1f).setDuration(DUR).setInterpolator(ease).start()
         scroller.animate().translationY(0f).setDuration(DUR + 60L).setInterpolator(ease).start()
 
@@ -6617,6 +6713,9 @@ class MainActivity : Activity() {
         scrim.addView(sv, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
         f.addView(scrim, FrameLayout.LayoutParams(MATCH, MATCH))
         sheet = scrim
+        sheetContent = sh
+        sheetBasePadB = dp(20)
+        applySheetInsets()
     }
 
     // ---------- confirm sheet ----------
@@ -6695,6 +6794,9 @@ class MainActivity : Activity() {
         scrim.addView(sv, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
         f.addView(scrim, FrameLayout.LayoutParams(MATCH, MATCH))
         sheet = scrim
+        sheetContent = sh
+        sheetBasePadB = dp(20)
+        applySheetInsets()
     }
 
     // ---------- editors ----------
@@ -7022,6 +7124,9 @@ class MainActivity : Activity() {
         scroller.translationY = dp(48).toFloat()
         f.addView(scrim, FrameLayout.LayoutParams(MATCH, MATCH))
         sheet = scrim
+        sheetContent = sh
+        sheetBasePadB = dp(16)
+        applySheetInsets()
         scrim.animate().alpha(1f).setDuration(DUR).setInterpolator(ease).start()
         scroller.animate().translationY(0f).setDuration(DUR + 60L).setInterpolator(ease).start()
         refresh()
@@ -7033,6 +7138,7 @@ class MainActivity : Activity() {
         hideKb()
         over?.let { (it.parent as? ViewGroup)?.removeView(it) }
         over = null
+        overContent = null
     }
 
     // same look as openConfirm, but it opens above a sheet that is already open (the category editor)
@@ -7078,6 +7184,9 @@ class MainActivity : Activity() {
         scrim.addView(sh, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
         f.addView(scrim, FrameLayout.LayoutParams(MATCH, MATCH))
         over = scrim
+        overContent = sh
+        overBasePadB = dp(20)
+        applySheetInsets()
     }
     // small sheet above the template editor: template options (for now only "Ask amount on tap")
     private fun openOptionsOver(askRef: BooleanArray, onChange: () -> Unit) {
@@ -7124,6 +7233,9 @@ class MainActivity : Activity() {
         scrim.addView(sh, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
         f.addView(scrim, FrameLayout.LayoutParams(MATCH, MATCH))
         over = scrim
+        overContent = sh
+        overBasePadB = dp(20)
+        applySheetInsets()
 
         scrim.alpha = 0f
         sh.translationY = dp(40).toFloat()
@@ -7207,6 +7319,9 @@ class MainActivity : Activity() {
         scrim.addView(sh, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
         f.addView(scrim, FrameLayout.LayoutParams(MATCH, MATCH))
         over = scrim
+        overContent = sh
+        overBasePadB = dp(20)
+        applySheetInsets()
 
         scrim.alpha = 0f
         sh.translationY = dp(40).toFloat()
@@ -7221,6 +7336,7 @@ class MainActivity : Activity() {
         onSheetClose = null
         sheet?.let { (it.parent as? ViewGroup)?.removeView(it) }
         sheet = null
+        sheetContent = null
     }
 
     // Bottom sheet: name (Android keyboard) + amount (in-app numpad)
@@ -7904,6 +8020,9 @@ class MainActivity : Activity() {
         scrim.addView(sv, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
         f.addView(scrim, FrameLayout.LayoutParams(MATCH, MATCH))
         sheet = scrim
+        sheetContent = sh
+        sheetBasePadB = dp(16)
+        applySheetInsets()
 
         refresh()
         if (startOnName) toName() else toAmount()
