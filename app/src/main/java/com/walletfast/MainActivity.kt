@@ -7202,24 +7202,25 @@ class MainActivity : Activity() {
         return col
     }
 
-    // account chips for Income / Expense: up to 2 rows, no scrolling. If they need more than 2 rows,
-    // they are split into exactly 2 rows that scroll sideways together.
-    private fun accRowsView(chips: List<View>, maxW: Int): View {
+    // account chips: up to maxRows rows with no scrolling. If they need more than maxRows rows,
+    // they are split into maxRows balanced rows that scroll sideways together.
+    private fun accRowsView(chips: List<View>, maxW: Int, maxRows: Int = 2): View {
         val rows = packRows(chips, maxW)
-        if (rows.size <= 2) return rowsView(rows)
+        if (rows.size <= maxRows) return rowsView(rows)
         var total = 0
         for (c in chips) total += c.measuredWidth + dp(6)
-        val first = ArrayList<View>()
-        val second = ArrayList<View>()
+        val buckets = List(maxRows) { ArrayList<View>() }
+        val target = total.toFloat() / maxRows
+        var rIdx = 0
         var w = 0
         for (c in chips) {
-            if (w < total / 2) first.add(c) else second.add(c)
+            if (rIdx < maxRows - 1 && buckets[rIdx].isNotEmpty() && w >= target * (rIdx + 1)) rIdx++
+            buckets[rIdx].add(c)
             w += c.measuredWidth + dp(6)
         }
-        if (second.isEmpty() && first.size > 1) second.add(first.removeAt(first.size - 1))
         return HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
-            addView(rowsView(listOf(first, second)))
+            addView(rowsView(buckets.filter { it.isNotEmpty() }))
         }
     }
 
@@ -7564,7 +7565,7 @@ class MainActivity : Activity() {
         val lblW = run {
             val spec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
             var w = dp(60)
-            for (k in arrayOf("Date", "Category", "Account", "From", "To")) {
+            for (k in arrayOf("Date", "Category", "Account")) {
                 val t = rowLabel(k, 0)
                 t.measure(spec, spec)
                 if (t.measuredWidth + dp(4) > w) w = t.measuredWidth + dp(4)
@@ -7706,26 +7707,28 @@ class MainActivity : Activity() {
         rowAcc.addView(accView, lp(0, WRAP, 1f))
         sh.addView(rowAcc, lp(MATCH, WRAP).apply { setMargins(0, dp(10), 0, 0) })
 
-        // Transfer From / To rows are built lazily only when Transfer tab is opened/selected
-        val chipsFrom = ArrayList<TextView>()
-        val chipsTo = ArrayList<TextView>()
-        var hsFrom: HorizontalScrollView? = null
-        var hsTo: HorizontalScrollView? = null
+        // Transfer visual card-to-card flow ([Left Card] ---> [Right Card] + collapsible inline picker tray), built lazily
+        val trayChips = ArrayList<TextView>()
+        var hsTray: HorizontalScrollView? = null
         var xferBuilt = false
+        var xferPickSide = 0   // 0 = closed, 1 = picking left (source), 2 = picking right (destination)
+        var xferTray: LinearLayout? = null
+        var xferLeftCard: LinearLayout? = null
+        var xferRightCard: LinearLayout? = null
+        var xferLeftName: TextView? = null
+        var xferLeftBal: TextView? = null
+        var xferLeftChev: ImageView? = null
+        var xferRightName: TextView? = null
+        var xferRightBal: TextView? = null
+        var xferRightChev: ImageView? = null
+        var xferArrowBtn: FrameLayout? = null
         val xferHost = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
             visibility = View.GONE
         }
         sh.addView(xferHost, lp(MATCH, WRAP))
 
-        fun xferAccRow(label: String, chips: ArrayList<TextView>): Pair<LinearLayout, HorizontalScrollView?> {
-            for (a in qt) chips.add(chipView(a.name, true))
-            val view = accRowsView(chips, avail)
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            row.addView(rowLabel(label, 7), lp(lblW, WRAP))
-            row.addView(view, lp(0, WRAP, 1f))
-            return Pair(row, view as? HorizontalScrollView)
-        }
         val hint2 = tv("Transfer needs two accounts", 13f, SUB).apply {
             setPadding(dp(2), dp(14), 0, dp(4))
             visibility = View.GONE
@@ -7936,30 +7939,252 @@ class MainActivity : Activity() {
 
         lateinit var paintFn: () -> Unit
 
+        fun xferArrowView(): View = object : View(this@MainActivity) {
+            private val bgP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0x24A78BFA
+                style = Paint.Style.FILL
+            }
+            private val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0x66A78BFA
+                style = Paint.Style.STROKE
+                strokeWidth = dp(1).toFloat()
+            }
+            private val arrowP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = PURPLE
+                style = Paint.Style.STROKE
+                strokeWidth = 2.3f * resources.displayMetrics.density
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+            }
+            private val path = Path()
+            private var cx = 0f
+            private var cy = 0f
+            private var rad = 0f
+
+            override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+                super.onSizeChanged(w, h, oldw, oldh)
+                val den = resources.displayMetrics.density
+                cx = w * 0.5f
+                cy = h * 0.5f
+                rad = Math.min(w, h) * 0.5f - dp(1)
+                path.reset()
+                // clean left-to-right shaft + arrowhead
+                path.moveTo(cx - 7.5f * den, cy)
+                path.lineTo(cx + 6.8f * den, cy)
+                path.moveTo(cx + 1.8f * den, cy - 5.0f * den)
+                path.lineTo(cx + 7.2f * den, cy)
+                path.lineTo(cx + 1.8f * den, cy + 5.0f * den)
+            }
+
+            override fun onDraw(c: Canvas) {
+                if (rad <= 0f) return
+                c.drawCircle(cx, cy, rad, bgP)
+                c.drawCircle(cx, cy, rad - dp(1) * 0.5f, rimP)
+                c.drawPath(path, arrowP)
+            }
+        }
+
+        fun closeXferTray() {
+            if (xferPickSide == 0) return
+            xferPickSide = 0
+            xferTray?.visibility = View.GONE
+            xferLeftChev?.animate()?.rotation(0f)?.setDuration(150L)?.setInterpolator(easeIO)?.start()
+            xferRightChev?.animate()?.rotation(0f)?.setDuration(150L)?.setInterpolator(easeIO)?.start()
+        }
+
+        fun styleXferCard(
+            card: LinearLayout, nameTv: TextView, balTv: TextView, chevIv: ImageView,
+            acc: Acc?, bal: Double, picking: Boolean
+        ) {
+            val lk = if (acc != null) lookOf(acc.color, acc.img) else Look(null, false, false, TEXT, SUB)
+            val bmp = lk.bmp
+            val stroke = if (picking) PURPLE else BORDER
+            val plainFill = if (isWinter()) 0xFF0E1626.toInt() else BG
+            val baseBg = when {
+                bmp != null -> imgBg(bmp, if (picking) PURPLE else 0)
+                acc != null && acc.color != 0 -> fancy(acc.color, if (picking) PURPLE else 0)
+                else -> tap(plainFill, stroke)
+            }
+            val fAlpha = when {
+                lk.light -> 0.28f
+                bmp != null -> 0.40f
+                acc != null && acc.color != 0 -> 0.46f
+                else -> 0.28f
+            }
+            card.background = withWinterOverlay(baseBg, frostAlpha = fAlpha, drawRim = !picking)
+            if (bmp != null) {
+                card.clipToOutline = true
+                card.outlineProvider = roundOutline
+            } else {
+                card.clipToOutline = false
+            }
+            nameTv.text = acc?.name ?: "—"
+            nameTv.setTextColor(lk.tc)
+            balTv.text = if (acc != null) fmtA(acc, bal) else ""
+            balTv.setTextColor(lk.sub)
+            val maxW = ((screenW() - dp(36) - dp(46)) / 2 - dp(24)).coerceAtLeast(dp(64))
+            fitText(balTv, 12.5f, 10f, maxW)
+            chevIv.setColorFilter(lk.sub)
+            chevIv.visibility = if (qt.size >= 3) View.VISIBLE else View.GONE
+        }
+
+        fun syncXferUi() {
+            if (!xferBuilt) return
+            val bals = balMap()
+            val a1 = accOf(acc1)
+            val a2 = accOf(acc2)
+            xferLeftCard?.let {
+                styleXferCard(it, xferLeftName!!, xferLeftBal!!, xferLeftChev!!, a1, bals[acc1] ?: 0.0, xferPickSide == 1)
+            }
+            xferRightCard?.let {
+                styleXferCard(it, xferRightName!!, xferRightBal!!, xferRightChev!!, a2, bals[acc2] ?: 0.0, xferPickSide == 2)
+            }
+            xferLeftChev?.animate()?.rotation(if (xferPickSide == 1) 180f else 0f)?.setDuration(150L)?.setInterpolator(easeIO)?.start()
+            xferRightChev?.animate()?.rotation(if (xferPickSide == 2) 180f else 0f)?.setDuration(150L)?.setInterpolator(easeIO)?.start()
+            val tray = xferTray ?: return
+            if (xferPickSide == 0 || qt.size < 3) {
+                tray.visibility = View.GONE
+            } else {
+                tray.visibility = View.VISIBLE
+                val selId = if (xferPickSide == 1) acc1 else acc2
+                val oppId = if (xferPickSide == 1) acc2 else acc1
+                trayChips.forEachIndexed { n, chip ->
+                    val id = qt[n].id
+                    val on = id == selId
+                    val opp = id == oppId
+                    chip.setTextColor(if (on) PURPLE else if (opp) 0xFF6B6B73.toInt() else TEXT)
+                    chip.background = box(if (on) BG else KEY, if (on) PURPLE else 0)
+                    chip.alpha = if (opp) 0.72f else 1f
+                }
+            }
+        }
+
+        fun swapXferAccounts() {
+            val tmp = acc1
+            acc1 = acc2
+            acc2 = tmp
+            closeXferTray()
+            xferArrowBtn?.let { ab ->
+                ab.animate().cancel()
+                ab.animate().translationX(dp(5).toFloat()).setDuration(75L).setInterpolator(easeOut).withEndAction {
+                    ab.animate().translationX(0f).setDuration(110L).setInterpolator(ease).start()
+                }.start()
+            }
+            paintFn()
+        }
+
         fun ensureXferRows() {
             if (xferBuilt || qt.size < 2) return
             xferBuilt = true
-            val (rf, hf) = xferAccRow("From", chipsFrom)
-            val (rt, ht) = xferAccRow("To", chipsTo)
-            hsFrom = hf
-            hsTo = ht
-            xferHost.addView(rf, lp(MATCH, WRAP).apply { setMargins(0, dp(10), 0, 0) })
-            xferHost.addView(rt, lp(MATCH, WRAP).apply { setMargins(0, dp(10), 0, 0) })
-            chipsFrom.forEachIndexed { n, chip ->
-                chip.setOnClickListener {
-                    val id = qt[n].id
-                    if (id == acc2) acc2 = acc1          // picking the "to" account as "from" swaps them
-                    acc1 = id
-                    paintFn()
+
+            fun makeCard(side: Int): LinearLayout {
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(72)
+                    setPadding(dp(13), dp(11), dp(11), dp(11))
+                }
+                val top = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val nm = tv("", 15f, TEXT, true, true).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }
+                val ch = chev(SUB, 0f).apply { alpha = 0.78f }
+                top.addView(nm, lp(0, WRAP, 1f).apply { setMargins(0, 0, dp(4), 0) })
+                top.addView(ch, lp(dp(14), dp(14)))
+                val bl = tv("", 12.5f, SUB, false, true).apply {
+                    setPadding(0, dp(3), 0, 0)
+                }
+                card.addView(top, lp(MATCH, WRAP))
+                card.addView(bl, lp(MATCH, WRAP))
+                card.setOnClickListener {
+                    dateF.close()
+                    if (qt.size == 2) {
+                        swapXferAccounts()
+                    } else {
+                        xferPickSide = if (xferPickSide == side) 0 else side
+                        syncXferUi()
+                        if (xferPickSide != 0) {
+                            val selId = if (xferPickSide == 1) acc1 else acc2
+                            val h = hsTray
+                            val idx = qt.indexOfFirst { it.id == selId }
+                            if (h != null && idx >= 0) h.post { h.scrollTo(Math.max(0, trayChips[idx].left - dp(40)), 0) }
+                        }
+                    }
+                }
+                pressFx(card, 0.96f)
+                if (side == 1) {
+                    xferLeftCard = card
+                    xferLeftName = nm
+                    xferLeftBal = bl
+                    xferLeftChev = ch
+                } else {
+                    xferRightCard = card
+                    xferRightName = nm
+                    xferRightBal = bl
+                    xferRightChev = ch
+                }
+                return card
+            }
+
+            val pairRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                clipChildren = false
+            }
+            val leftCard = makeCard(1)
+            val rightCard = makeCard(2)
+
+            val arrowBtn = FrameLayout(this).apply {
+                setOnClickListener {
+                    dateF.close()
+                    swapXferAccounts()
                 }
             }
-            chipsTo.forEachIndexed { n, chip ->
-                chip.setOnClickListener {
-                    val id = qt[n].id
-                    if (id == acc1) acc1 = acc2          // picking the "from" account as "to" swaps them
-                    acc2 = id
-                    paintFn()
+            arrowBtn.addView(xferArrowView(), FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER))
+            pressFx(arrowBtn, 0.86f)
+            xferArrowBtn = arrowBtn
+
+            pairRow.addView(leftCard, lp(0, WRAP, 1f))
+            pairRow.addView(arrowBtn, lp(dp(44), dp(48)).apply { setMargins(dp(2), 0, dp(2), 0) })
+            pairRow.addView(rightCard, lp(0, WRAP, 1f))
+            xferHost.addView(pairRow, lp(MATCH, WRAP).apply { setMargins(0, dp(10), 0, 0) })
+
+            if (qt.size >= 3) {
+                for (a in qt) trayChips.add(chipView(a.name, true))
+                val trayAvail = screenW() - dp(36) - dp(20)
+                val trayView = accRowsView(trayChips, trayAvail, maxRows = 4)
+                hsTray = trayView as? HorizontalScrollView
+                val tray = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    background = GradientDrawable().apply {
+                        setColor(if (isWinter()) 0xFF0E1626.toInt() else BG)
+                        cornerRadius = dp(14).toFloat()
+                        setStroke(dp(1), 0x44A78BFA)
+                    }
+                    visibility = View.GONE
                 }
+                tray.addView(trayView, lp(MATCH, WRAP))
+                trayChips.forEachIndexed { n, chip ->
+                    chip.setOnClickListener {
+                        val id = qt[n].id
+                        if (xferPickSide == 1) {
+                            if (id == acc2) acc2 = acc1
+                            acc1 = id
+                        } else if (xferPickSide == 2) {
+                            if (id == acc1) acc1 = acc2
+                            acc2 = id
+                        }
+                        xferPickSide = 0
+                        paintFn()
+                    }
+                }
+                xferTray = tray
+                xferHost.addView(tray, lp(MATCH, WRAP).apply { setMargins(0, dp(8), 0, 0) })
             }
         }
 
@@ -7981,9 +8206,9 @@ class MainActivity : Activity() {
             if (kind == 2 && two) {
                 ensureXferRows()
                 xferHost.visibility = View.VISIBLE
-                styleChips(chipsFrom, qt, acc1, c)
-                styleChips(chipsTo, qt, acc2, c)
+                syncXferUi()
             } else {
+                closeXferTray()
                 xferHost.visibility = View.GONE
                 styleChips(chipsAcc, qa, acc1, c)
             }
@@ -8005,10 +8230,7 @@ class MainActivity : Activity() {
         }
 
         fun revealRows() {
-            if (kind == 2) {
-                reveal(hsFrom, chipsFrom, qt, acc1)
-                reveal(hsTo, chipsTo, qt, acc2)
-            } else {
+            if (kind != 2) {
                 reveal(hsAcc, chipsAcc, qa, acc1)
             }
         }
@@ -8033,7 +8255,7 @@ class MainActivity : Activity() {
             key.setOnClickListener { val two = curBuf == 2 && mixed(); press(if (two) buf2 else buf, k, decOf(if (two) acc2 else acc1)); amount() }
             if (k == "←") key.setOnLongClickListener { (if (curBuf == 2 && mixed()) buf2 else buf).setLength(0); amount(); true }
         }
-        noteEt.setOnFocusChangeListener { _, has -> if (has) { dateF.close(); showPad(false) } else frames() }
+        noteEt.setOnFocusChangeListener { _, has -> if (has) { dateF.close(); closeXferTray(); syncXferUi(); showPad(false) } else frames() }
         noteEt.setOnEditorActionListener { _, _, _ -> toAmount(); true }
         catInput.setOnFocusChangeListener { _, has -> if (has) showPad(false) else frames() }
         catInput.setOnEditorActionListener { _, _, _ -> commitCat(); true }
@@ -8059,8 +8281,8 @@ class MainActivity : Activity() {
                 else openConfirmOver("Delete category?", catDelMsg(target), "Delete") { doDelCat() }
             }
         }
-        amtBox.setOnClickListener { dateF.close(); curBuf = 1; toAmount() }
-        amtBox2.setOnClickListener { dateF.close(); curBuf = 2; toAmount() }
+        amtBox.setOnClickListener { dateF.close(); closeXferTray(); syncXferUi(); curBuf = 1; toAmount() }
+        amtBox2.setOnClickListener { dateF.close(); closeXferTray(); syncXferUi(); curBuf = 2; toAmount() }
 
         saveBtn.setOnClickListener {
             if (catEdit.visibility == View.VISIBLE) commitCat()      // a category typed but not added yet still counts
