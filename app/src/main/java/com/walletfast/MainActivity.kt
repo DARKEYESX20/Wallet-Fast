@@ -4694,8 +4694,8 @@ class MainActivity : Activity() {
                 h.addView(
                     delBadge { openMonthDel() },
                     FrameLayout.LayoutParams(dp(32), dp(32), Gravity.TOP or Gravity.END).apply {
-                        topMargin = -dp(4)
-                        rightMargin = -dp(4)
+                        topMargin = -dp(11)
+                        rightMargin = dp(7)
                     }
                 )
                 jiggle(h, 0.6f)
@@ -4704,7 +4704,7 @@ class MainActivity : Activity() {
                 ui.view
             }
             // Month card is slightly wider than its child transactions (-6dp vs -1dp into the 18dp page padding)
-            host.addView(rowItem, lp(MATCH, WRAP).apply { setMargins(indent - dp(6), dp(6), -dp(6), 0) })
+            host.addView(rowItem, lp(MATCH, WRAP).apply { setMargins(indent - dp(6), dp(if (edit) 9 else 6), -dp(6), 0) })
             host.addView(body, lp(MATCH, WRAP))
             if (isOpen) populateRows()
             homeMonthUi[key] = MonthUi(key, indent, ui, body, rowsBox, footerBox, refreshFooter)
