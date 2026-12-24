@@ -1290,9 +1290,17 @@ class MainActivity : Activity() {
     private var catDirty = true
     private var cachedBals: HashMap<Int, Double>? = null
     private var balDirty = true
-    private class MonthGroup(val key: Int, val year: Int, val list: ArrayList<Tx>, val tot: Tot)
+    private class MonthGroup(
+        val key: Int, val year: Int, val list: ArrayList<Tx>, val tot: Tot,
+        var totalCount: Int = 0, var sampleTs: Long = 0L
+    )
     private var cachedMonths: LinkedHashMap<Int, MonthGroup>? = null
     private var histDirty = true
+    private lateinit var bootFile: File
+    private var allTxLoaded = true
+    private var bootMaxAccId = -1
+    private val bootDeltas = HashMap<Int, Double>()
+    private var lastAddedTx: Tx? = null
     private val calCache: Calendar = Calendar.getInstance()
     private var fmtLang = ""
     private var txDfCache: SimpleDateFormat? = null
@@ -1301,7 +1309,7 @@ class MainActivity : Activity() {
     private fun invalidateAccs() {
         accDirty = true
         balDirty = true
-        histDirty = true
+        if (allTxLoaded) histDirty = true
     }
 
     private fun invalidateCats() {
@@ -1310,7 +1318,7 @@ class MainActivity : Activity() {
 
     private fun invalidateTx() {
         balDirty = true
-        histDirty = true
+        if (allTxLoaded) histDirty = true
     }
 
     private fun ensureAccMap() {
@@ -1559,6 +1567,7 @@ class MainActivity : Activity() {
         fontReg = resources.getFont(R.font.open_sans_regular)
         fontBold = resources.getFont(R.font.open_sans_bold)
         file = File(filesDir, "transactions.jsonl")
+        bootFile = File(filesDir, "tx_boot.json")
         migrateStrayFile()
         loadCfg()
         loadTx()
@@ -1946,9 +1955,179 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun tryLoadBootCache(): Boolean {
+        val fileLen = if (file.exists()) file.length() else 0L
+        if (fileLen == 0L) {
+            txs.clear()
+            bootDeltas.clear()
+            bootMaxAccId = -1
+            allTxLoaded = true
+            cachedMonths = LinkedHashMap()
+            histDirty = false
+            balDirty = true
+            return true
+        }
+        if (!bootFile.exists()) return false
+        return try {
+            val o = JSONObject(bootFile.readText())
+            if (o.optInt("v", 0) != 1) return false
+            if (o.optLong("len", -1L) != fileLen) return false
+            val maxId = o.optInt("maxId", -1)
+            val dObj = o.optJSONObject("deltas") ?: return false
+            val deltas = HashMap<Int, Double>()
+            val dk = dObj.keys()
+            while (dk.hasNext()) {
+                val k = dk.next()
+                val aid = k.toIntOrNull() ?: return false
+                deltas[aid] = dObj.getDouble(k)
+            }
+            val mArr = o.optJSONArray("months") ?: return false
+            val months = LinkedHashMap<Int, MonthGroup>(mArr.length() * 2 + 1)
+            var totalAll = 0
+            for (i in 0 until mArr.length()) {
+                val mj = mArr.getJSONObject(i)
+                val k = mj.getInt("k")
+                val cnt = mj.getInt("n")
+                if (cnt <= 0) continue
+                totalAll += cnt
+                months[k] = MonthGroup(
+                    k, k / 12, ArrayList(),
+                    Tot(r2(mj.getDouble("e")), r2(mj.getDouble("i"))),
+                    cnt, mj.getLong("ts")
+                )
+            }
+            val rKey = o.optInt("rKey", -1)
+            val rArr = o.optJSONArray("rTx") ?: JSONArray()
+            val recent = ArrayList<Tx>(rArr.length())
+            for (i in 0 until rArr.length()) {
+                val x = rArr.getJSONObject(i)
+                val acc = x.getInt("acc")
+                val to = x.optInt("to", -1)
+                if (accOf(acc) == null || (to >= 0 && accOf(to) == null)) return false
+                recent.add(
+                    Tx(
+                        x.getString("id"), x.getLong("t"), acc, x.getString("l"), x.getDouble("a"),
+                        to, x.optString("cat", ""), x.optString("tpl", ""), x.optDouble("a2", -1.0)
+                    )
+                )
+            }
+            if (recent.isNotEmpty()) {
+                val mg = months[rKey] ?: return false
+                mg.list.addAll(recent)
+            }
+            // Verify nowKey has its initial visible rows ready if transactions exist in nowKey
+            calCache.timeInMillis = System.currentTimeMillis()
+            val nowKey = calCache.get(Calendar.YEAR) * 12 + calCache.get(Calendar.MONTH)
+            val curMg = months[nowKey]
+            if (curMg != null && curMg.list.size < Math.min(curMg.totalCount, PAGE)) return false
+
+            bootMaxAccId = maxId
+            if (maxId >= nid) nid = maxId + 1
+            bootDeltas.clear()
+            bootDeltas.putAll(deltas)
+            txs.clear()
+            txs.addAll(recent)
+            cachedMonths = months
+            histDirty = false
+            balDirty = true
+            allTxLoaded = (totalAll == recent.size)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun saveBootCache() {
+        if (cfgCorrupt) return
+        try {
+            val fileLen = if (file.exists()) file.length() else 0L
+            if (fileLen == 0L) {
+                bootFile.delete()
+                File(filesDir, "tx_boot.json.tmp").delete()
+                return
+            }
+            val months = ensureHistory()
+            // Ensure bootDeltas is populated when allTxLoaded == true
+            if (allTxLoaded) {
+                bootDeltas.clear()
+                for (x in txs) {
+                    if (x.to >= 0) {
+                        bootDeltas[x.acc] = (bootDeltas[x.acc] ?: 0.0) - x.amt
+                        bootDeltas[x.to] = (bootDeltas[x.to] ?: 0.0) + inAmt(x)
+                    } else {
+                        bootDeltas[x.acc] = (bootDeltas[x.acc] ?: 0.0) + x.amt
+                    }
+                }
+            }
+            calCache.timeInMillis = System.currentTimeMillis()
+            val nowKey = calCache.get(Calendar.YEAR) * 12 + calCache.get(Calendar.MONTH)
+            val curMg = months[nowKey]
+            val dObj = JSONObject()
+            for ((aid, v) in bootDeltas) if (v != 0.0) dObj.put(aid.toString(), v)
+            val mArr = JSONArray()
+            for (mg in months.values) {
+                if (mg.totalCount <= 0) continue
+                mArr.put(
+                    JSONObject().put("k", mg.key).put("ts", mg.sampleTs)
+                        .put("n", mg.totalCount).put("e", mg.tot.exp).put("i", mg.tot.inc)
+                )
+            }
+            val rArr = JSONArray()
+            if (curMg != null) {
+                val lim = Math.min(curMg.list.size, PAGE * 2)
+                for (i in 0 until lim) {
+                    val x = curMg.list[i]
+                    val j = JSONObject().put("id", x.id).put("t", x.t).put("acc", x.acc)
+                        .put("l", x.label).put("a", x.amt)
+                    if (x.to >= 0) j.put("to", x.to)
+                    if (x.cat.isNotEmpty()) j.put("cat", x.cat)
+                    if (x.tpl.isNotEmpty()) j.put("tpl", x.tpl)
+                    if (x.amt2 >= 0.0) j.put("a2", x.amt2)
+                    rArr.put(j)
+                }
+            }
+            val root = JSONObject()
+                .put("v", 1)
+                .put("len", fileLen)
+                .put("maxId", bootMaxAccId)
+                .put("deltas", dObj)
+                .put("months", mArr)
+                .put("rKey", nowKey)
+                .put("rTx", rArr)
+            val tmp = File(filesDir, "tx_boot.json.tmp")
+            tmp.writeText(root.toString())
+            if (!tmp.renameTo(bootFile)) {
+                bootFile.writeText(tmp.readText())
+                tmp.delete()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun ensureAllTxLoaded() {
+        if (!allTxLoaded) loadFullTx()
+    }
+
     private fun loadTx() {
         if (cfgCorrupt) {
             txs.clear()
+            bootDeltas.clear()
+            bootMaxAccId = -1
+            allTxLoaded = true
+            invalidateTx()
+            return
+        }
+        if (tryLoadBootCache()) return
+        loadFullTx()
+    }
+
+    private fun loadFullTx() {
+        if (cfgCorrupt) {
+            txs.clear()
+            bootDeltas.clear()
+            bootMaxAccId = -1
+            allTxLoaded = true
+            invalidateTx()
             return
         }
         val m = LinkedHashMap<String, Tx>()
@@ -1980,6 +2159,7 @@ class MainActivity : Activity() {
             }
         }
         // never hand out an id that old lines in the file already use
+        bootMaxAccId = maxId
         if (maxId >= nid) nid = maxId + 1
         // Compact dead tx+undo pairs once they accumulate (>60 undo lines) using safe atomic temp-file swap
         if (undoCount > 60 && file.exists()) {
@@ -2006,7 +2186,10 @@ class MainActivity : Activity() {
         }
         txs.clear()
         for (x in m.values) if (accOf(x.acc) != null && (x.to < 0 || accOf(x.to) != null)) txs.add(x)
-        invalidateTx()
+        allTxLoaded = true
+        histDirty = true
+        balDirty = true
+        saveBootCache()
     }
 
     private fun append(o: JSONObject) {
@@ -2022,22 +2205,34 @@ class MainActivity : Activity() {
     }
 
     private fun onTxAddedToCache(tx: Tx) {
+        if (tx.acc > bootMaxAccId) bootMaxAccId = tx.acc
+        if (tx.to > bootMaxAccId) bootMaxAccId = tx.to
+        if (tx.to >= 0) {
+            bootDeltas[tx.acc] = (bootDeltas[tx.acc] ?: 0.0) - tx.amt
+            bootDeltas[tx.to] = (bootDeltas[tx.to] ?: 0.0) + inAmt(tx)
+        } else {
+            bootDeltas[tx.acc] = (bootDeltas[tx.acc] ?: 0.0) + tx.amt
+        }
         if (!balDirty) {
             cachedBals?.let { m ->
                 if (tx.to >= 0) {
-                    m[tx.acc]?.let { m[tx.acc] = rnd(accOf(tx.acc), it - tx.amt) }
-                    m[tx.to]?.let { m[tx.to] = rnd(accOf(tx.to), it + inAmt(tx)) }
+                    accOf(tx.acc)?.let { a -> m[a.id] = rnd(a, a.open + (bootDeltas[a.id] ?: 0.0)) }
+                    accOf(tx.to)?.let { a -> m[a.id] = rnd(a, a.open + (bootDeltas[a.id] ?: 0.0)) }
                 } else {
-                    m[tx.acc]?.let { m[tx.acc] = rnd(accOf(tx.acc), it + tx.amt) }
+                    accOf(tx.acc)?.let { a -> m[a.id] = rnd(a, a.open + (bootDeltas[a.id] ?: 0.0)) }
                 }
             }
         }
-        if (!histDirty) {
-            val cm = cachedMonths
-            if (cm != null) {
-                val key = monthKeyOf(tx.t)
-                val mg = cm[key]
-                if (mg != null) {
+        val cm = cachedMonths
+        if (!histDirty && cm != null) {
+            val key = monthKeyOf(tx.t)
+            calCache.timeInMillis = System.currentTimeMillis()
+            val nowKey = calCache.get(Calendar.YEAR) * 12 + calCache.get(Calendar.MONTH)
+            val mg = cm[key]
+            if (mg != null) {
+                mg.totalCount++
+                if (tx.t > mg.sampleTs) mg.sampleTs = tx.t
+                if (allTxLoaded || key == nowKey) {
                     if (mg.list.isEmpty() || tx.t >= mg.list[0].t) {
                         mg.list.add(0, tx)
                     } else {
@@ -2045,45 +2240,83 @@ class MainActivity : Activity() {
                         while (idx < mg.list.size && mg.list[idx].t > tx.t) idx++
                         mg.list.add(idx, tx)
                     }
-                    if (tx.to < 0 && accOf(tx.acc)?.sav != true) {
-                        if (tx.amt < 0) mg.tot.exp = r2(mg.tot.exp - tx.amt)
-                        else mg.tot.inc = r2(mg.tot.inc + tx.amt)
+                    if (!allTxLoaded && mg.list.size > PAGE * 2) {
+                        mg.list.removeAt(mg.list.size - 1)
                     }
-                } else {
-                    histDirty = true
                 }
+                if (tx.to < 0 && accOf(tx.acc)?.sav != true) {
+                    if (tx.amt < 0) mg.tot.exp = r2(mg.tot.exp - tx.amt)
+                    else mg.tot.inc = r2(mg.tot.inc + tx.amt)
+                }
+            } else if (allTxLoaded) {
+                histDirty = true
+            } else {
+                // Insert new MonthGroup in descending key order without forcing full disk load
+                val tot = Tot()
+                if (tx.to < 0 && accOf(tx.acc)?.sav != true) {
+                    if (tx.amt < 0) tot.exp = r2(-tx.amt) else tot.inc = r2(tx.amt)
+                }
+                val newMg = MonthGroup(
+                    key, key / 12,
+                    if (key == nowKey) arrayListOf(tx) else ArrayList(),
+                    tot, 1, tx.t
+                )
+                val rebuilt = LinkedHashMap<Int, MonthGroup>(cm.size + 2)
+                var inserted = false
+                for ((k, v) in cm) {
+                    if (!inserted && key > k) {
+                        rebuilt[key] = newMg
+                        inserted = true
+                    }
+                    rebuilt[k] = v
+                }
+                if (!inserted) rebuilt[key] = newMg
+                cachedMonths = rebuilt
             }
         }
     }
 
-    private fun onTxRemovedFromCache(tx: Tx) {
+    private fun onTxRemovedFromCache(tx: Tx): Boolean {
+        if (tx.to >= 0) {
+            bootDeltas[tx.acc] = (bootDeltas[tx.acc] ?: 0.0) + tx.amt
+            bootDeltas[tx.to] = (bootDeltas[tx.to] ?: 0.0) - inAmt(tx)
+        } else {
+            bootDeltas[tx.acc] = (bootDeltas[tx.acc] ?: 0.0) - tx.amt
+        }
         if (!balDirty) {
             cachedBals?.let { m ->
                 if (tx.to >= 0) {
-                    m[tx.acc]?.let { m[tx.acc] = rnd(accOf(tx.acc), it + tx.amt) }
-                    m[tx.to]?.let { m[tx.to] = rnd(accOf(tx.to), it - inAmt(tx)) }
+                    accOf(tx.acc)?.let { a -> m[a.id] = rnd(a, a.open + (bootDeltas[a.id] ?: 0.0)) }
+                    accOf(tx.to)?.let { a -> m[a.id] = rnd(a, a.open + (bootDeltas[a.id] ?: 0.0)) }
                 } else {
-                    m[tx.acc]?.let { m[tx.acc] = rnd(accOf(tx.acc), it - tx.amt) }
+                    accOf(tx.acc)?.let { a -> m[a.id] = rnd(a, a.open + (bootDeltas[a.id] ?: 0.0)) }
                 }
             }
         }
-        if (!histDirty) {
-            val cm = cachedMonths
-            if (cm != null) {
-                val key = monthKeyOf(tx.t)
-                val mg = cm[key]
-                if (mg != null && mg.list.remove(tx)) {
-                    if (mg.list.isEmpty()) {
-                        cm.remove(key)
-                    } else if (tx.to < 0 && accOf(tx.acc)?.sav != true) {
+        val cm = cachedMonths
+        if (!histDirty && cm != null) {
+            val key = monthKeyOf(tx.t)
+            val mg = cm[key]
+            if (mg != null) {
+                mg.list.removeAll { it.id == tx.id }
+                mg.totalCount = Math.max(0, mg.totalCount - 1)
+                if (mg.totalCount <= 0) {
+                    cm.remove(key)
+                } else {
+                    if (mg.list.isNotEmpty()) mg.sampleTs = mg.list[0].t
+                    if (tx.to < 0 && accOf(tx.acc)?.sav != true) {
                         if (tx.amt < 0) mg.tot.exp = r2(Math.max(0.0, mg.tot.exp + tx.amt))
                         else mg.tot.inc = r2(Math.max(0.0, mg.tot.inc - tx.amt))
                     }
-                } else {
-                    histDirty = true
+                    if (!allTxLoaded && mg.totalCount > mg.list.size && mg.list.size < PAGE) {
+                        return true // need full load to refill active month's initial 15 rows
+                    }
                 }
+            } else if (allTxLoaded) {
+                histDirty = true
             }
         }
+        return false
     }
 
     private fun addTx(label: String, amt: Double, acc: Int, to: Int = -1, cat: String = "", t: Long = System.currentTimeMillis(), tpl: String = "", amt2: Double = -1.0): Boolean {
@@ -2092,7 +2325,10 @@ class MainActivity : Activity() {
             return false
         }
         val tx = Tx(UUID.randomUUID().toString(), t, acc, label, amt, to, cat, tpl, amt2)
-        txs.add(tx)
+        lastAddedTx = tx
+        calCache.timeInMillis = System.currentTimeMillis()
+        val nowKey = calCache.get(Calendar.YEAR) * 12 + calCache.get(Calendar.MONTH)
+        if (allTxLoaded || monthKeyOf(t) == nowKey) txs.add(tx)
         newTxId = tx.id
         onTxAddedToCache(tx)
         val o = JSONObject().put("k", "tx").put("id", tx.id).put("t", tx.t).put("acc", tx.acc).put("l", label).put("a", amt)
@@ -2101,6 +2337,7 @@ class MainActivity : Activity() {
         if (tpl.isNotEmpty()) o.put("tpl", tpl)
         if (amt2 >= 0.0) o.put("a2", amt2)
         append(o)
+        saveBootCache()
         return true
     }
 
@@ -2187,6 +2424,7 @@ class MainActivity : Activity() {
     // after a template's category changed: asks if the transactions made with it should get the new category too
     // (a transaction only remembers the template's name, so they are matched by that name)
     private fun offerRecat(tp: Tpl, label: String, newCat: String) {
+        ensureAllTxLoaded()
         val kind = cats.firstOrNull { it.id == newCat }?.kind ?: -1
         val hit = txs.filter {
             (it.tpl == tp.id || (it.tpl.isEmpty() && label.isNotEmpty() && it.label == label)) && it.to < 0 && it.cat != newCat &&
@@ -2209,6 +2447,7 @@ class MainActivity : Activity() {
                     if (x.id in ids) txs[i] = Tx(x.id, x.t, x.acc, x.label, x.amt, x.to, newCat, x.tpl)
                 }
                 invalidateTx()
+                saveBootCache()
                 render()
             } else {
                 snack("Couldn't save entry")
@@ -2220,9 +2459,10 @@ class MainActivity : Activity() {
             snack("Saving is paused until settings are restored")
             return
         }
-        txs.remove(tx)
-        onTxRemovedFromCache(tx)
+        txs.removeAll { it.id == tx.id }
+        val needRefill = onTxRemovedFromCache(tx)
         append(JSONObject().put("k", "undo").put("ref", tx.id).put("t", System.currentTimeMillis()))
+        if (needRefill) ensureAllTxLoaded() else saveBootCache()
         render()
     }
 
@@ -2230,19 +2470,20 @@ class MainActivity : Activity() {
     private fun balMap(): HashMap<Int, Double> {
         if (!balDirty) cachedBals?.let { return it }
         val m = HashMap<Int, Double>(accs.size * 2)
-        for (a in accs) m[a.id] = a.open
-        for (x in txs) {
-            if (x.to >= 0) {                       // transfer: out of one account, into the other
-                val from = m[x.acc]
-                val dest = m[x.to]
-                if (from != null) m[x.acc] = from - x.amt
-                if (dest != null) m[x.to] = dest + inAmt(x)
-            } else {
-                val c = m[x.acc]
-                if (c != null) m[x.acc] = c + x.amt
+        if (!allTxLoaded) {
+            for (a in accs) m[a.id] = rnd(a, a.open + (bootDeltas[a.id] ?: 0.0))
+        } else {
+            bootDeltas.clear()
+            for (x in txs) {
+                if (x.to >= 0) {                       // transfer: out of one account, into the other
+                    bootDeltas[x.acc] = (bootDeltas[x.acc] ?: 0.0) - x.amt
+                    bootDeltas[x.to] = (bootDeltas[x.to] ?: 0.0) + inAmt(x)
+                } else {
+                    bootDeltas[x.acc] = (bootDeltas[x.acc] ?: 0.0) + x.amt
+                }
             }
+            for (a in accs) m[a.id] = rnd(a, a.open + (bootDeltas[a.id] ?: 0.0))
         }
-        for (a in accs) m[a.id] = rnd(a, m[a.id] ?: 0.0)
         cachedBals = m
         balDirty = false
         return m
@@ -2325,6 +2566,7 @@ class MainActivity : Activity() {
             return
         }
         if (!canDelete(a)) return
+        ensureAllTxLoaded()
         // Preserve balances of every other account involved in transfers with this account
         val delta = HashMap<Int, Double>()
         for (x in txs) {
@@ -2352,11 +2594,13 @@ class MainActivity : Activity() {
         if (active == a.id) active = (accs.firstOrNull { it.plain } ?: accs[0]).id
         invalidateAccs()
         saveCfg(true)
+        saveBootCache()
         render()
     }
 
     // asks first only if the account has any transaction; an empty account is deleted right away
     private fun requestDeleteAccount(a: Acc) {
+        ensureAllTxLoaded()
         val n = txs.count { it.acc == a.id || it.to == a.id }
         if (n == 0) {
             deleteAccount(a)
@@ -2755,8 +2999,11 @@ class MainActivity : Activity() {
         return host
     }
 
-    private fun tplTxCount(t: Tpl): Int = txs.count {
-        it.to < 0 && (it.tpl == t.id || (it.tpl.isEmpty() && t.label.isNotEmpty() && it.label == t.label))
+    private fun tplTxCount(t: Tpl): Int {
+        ensureAllTxLoaded()
+        return txs.count {
+            it.to < 0 && (it.tpl == t.id || (it.tpl.isEmpty() && t.label.isNotEmpty() && it.label == t.label))
+        }
     }
 
     private fun deleteTpl(t: Tpl) {
@@ -2848,6 +3095,7 @@ class MainActivity : Activity() {
         fold.remove("m$key")
         shown.remove(key)
         saveCfg(true)
+        saveBootCache()
         render()
     }
 
@@ -2871,9 +3119,11 @@ class MainActivity : Activity() {
         } else {
             accOf(tx.acc)?.let { it.open = rnd(it, it.open + tx.amt) }
         }
-        txs.remove(tx)
+        txs.removeAll { it.id == tx.id }
+        val needRefill = onTxRemovedFromCache(tx)
         invalidateAccs()
         saveCfg(true)
+        if (needRefill) ensureAllTxLoaded() else saveBootCache()
         render()
     }
 
@@ -3395,13 +3645,13 @@ class MainActivity : Activity() {
         val mu = homeMonthUi[mKey]
         val mg = ensureHistory()[mKey]
         if (mu != null && mg != null) {
-            mu.header.subTv.text = cnt(mg.list.size, "transaction")
+            mu.header.subTv.text = cnt(mg.totalCount, "transaction")
             mu.header.expTv.text = fmt(mg.tot.exp)
             mu.header.expTv.setTextColor(if (mg.tot.exp == 0.0) SUB else DANGER)
             mu.header.incTv.text = fmt(mg.tot.inc)
             mu.header.incTv.setTextColor(if (mg.tot.inc == 0.0) SUB else ACCENT)
             if (mu.body.visibility == View.VISIBLE) {
-                val pos = mg.list.indexOf(tx).let { if (it >= 0) it else 0 }
+                val pos = mg.list.indexOfFirst { it.id == tx.id }.let { if (it >= 0) it else 0 }
                 val lim = shown[mKey] ?: PAGE
                 if (pos < lim) {
                     val insertAt = Math.min(pos, mu.rowsBox.childCount)
@@ -3513,7 +3763,7 @@ class MainActivity : Activity() {
                         lastTapIdx = idx
                         if (addTx(t.label, t.amt, accOf(t.acc)?.id ?: active, -1, t.cat, tpl = t.id)) {
                             buzz()
-                            val added = txs.lastOrNull()
+                            val added = lastAddedTx
                             if (added != null) fastUpdateTemplatesUi(added) else render()
                             playSuccess(ACCENT, closeAfter = autoClose)
                         }
@@ -3663,6 +3913,7 @@ class MainActivity : Activity() {
     private val PAGE = 15
 
     private fun ensureHistory(): LinkedHashMap<Int, MonthGroup> {
+        if (!allTxLoaded) cachedMonths?.let { return it }
         if (!histDirty) cachedMonths?.let { return it }
         val months = LinkedHashMap<Int, MonthGroup>()
         if (txs.isNotEmpty()) {
@@ -3672,8 +3923,9 @@ class MainActivity : Activity() {
                 calCache.timeInMillis = x.t
                 val y = calCache.get(Calendar.YEAR)
                 val k = y * 12 + calCache.get(Calendar.MONTH)
-                val mg = months.getOrPut(k) { MonthGroup(k, y, ArrayList(), Tot()) }
+                val mg = months.getOrPut(k) { MonthGroup(k, y, ArrayList(), Tot(), 0, x.t) }
                 mg.list.add(x)
+                mg.totalCount++
                 if (x.to < 0 && accOf(x.acc)?.sav != true) {
                     if (x.amt < 0) mg.tot.exp -= x.amt else mg.tot.inc += x.amt
                 }
@@ -4196,7 +4448,8 @@ class MainActivity : Activity() {
 
     private fun buildHistory(root: LinearLayout) {
         root.addView(section("Recent Activity"))
-        if (txs.isEmpty()) {
+        val months = ensureHistory()
+        if (months.isEmpty()) {
             root.addView(tv("No transactions yet", 14f, SUB))
             newTxId = null
             foldAnim = null
@@ -4209,13 +4462,11 @@ class MainActivity : Activity() {
         val curYear = calCache.get(Calendar.YEAR)
         val nowKey = curYear * 12 + calCache.get(Calendar.MONTH)
 
-        val months = ensureHistory()
-
         fun month(host: LinearLayout, key: Int, indent: Int) {
-            val mg = months[key] ?: return
+            val mg0 = months[key] ?: return
             val fk = "m$key"
             var isOpen = fold[fk] ?: (key == nowKey)   // the current month starts open, the others closed
-            val title = mf.format(Date(mg.list[0].t))
+            val title = mf.format(Date(mg0.sampleTs))
 
             val body = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -4254,18 +4505,25 @@ class MainActivity : Activity() {
             fun populateRows() {
                 rowsBox.removeAllViews()
                 val lim = shown[key] ?: PAGE
-                val count = Math.min(mg.list.size, lim)
+                var curMg = ensureHistory()[key] ?: return
+                if (!allTxLoaded && curMg.list.size < Math.min(curMg.totalCount, lim)) {
+                    ensureAllTxLoaded()
+                    curMg = ensureHistory()[key] ?: return
+                }
+                val count = Math.min(curMg.list.size, lim)
                 for (i in 0 until count) {
-                    rowsBox.addView(txRow(mg.list[i], df), lp(MATCH, WRAP).apply { setMargins(indent - dp(1), dp(4), -dp(1), 0) })
+                    rowsBox.addView(txRow(curMg.list[i], df), lp(MATCH, WRAP).apply { setMargins(indent - dp(1), dp(4), -dp(1), 0) })
                 }
                 refreshFooter()
             }
 
             refreshFooter = {
                 footerBox.removeAllViews()
+                val curMg = ensureHistory()[key]
+                val totalCnt = curMg?.totalCount ?: 0
                 val lim = shown[key] ?: PAGE
-                if (mg.list.size > lim) {
-                    val more = tv(if (lang == "tr") "Daha fazla göster (${mg.list.size - lim} kaldı)" else "Show more (${mg.list.size - lim} left)", 13f, SUB, true).apply {
+                if (totalCnt > lim) {
+                    val more = tv(if (lang == "tr") "Daha fazla göster (${totalCnt - lim} kaldı)" else "Show more (${totalCnt - lim} left)", 13f, SUB, true).apply {
                         gravity = Gravity.CENTER
                         setPadding(dp(12), dp(10), dp(12), dp(10))
                         background = RippleDrawable(ColorStateList.valueOf(0x26FFFFFF), txBox(KEY), null)
@@ -4273,17 +4531,22 @@ class MainActivity : Activity() {
                             val curLim = shown[key] ?: PAGE
                             val nextLim = if (curLim < PAGE * 2) PAGE * 2 else Int.MAX_VALUE
                             shown[key] = nextLim
+                            var mNow = ensureHistory()[key] ?: return@setOnClickListener
+                            if (!allTxLoaded && mNow.list.size < Math.min(mNow.totalCount, nextLim)) {
+                                ensureAllTxLoaded()
+                                mNow = ensureHistory()[key] ?: return@setOnClickListener
+                            }
                             val start = rowsBox.childCount
-                            val end = Math.min(mg.list.size, nextLim)
+                            val end = Math.min(mNow.list.size, nextLim)
                             for (i in start until end) {
-                                rowsBox.addView(txRow(mg.list[i], df), lp(MATCH, WRAP).apply { setMargins(indent - dp(1), dp(4), -dp(1), 0) })
+                                rowsBox.addView(txRow(mNow.list[i], df), lp(MATCH, WRAP).apply { setMargins(indent - dp(1), dp(4), -dp(1), 0) })
                             }
                             refreshFooter()
                         }
                     }
                     pressFx(more, 0.97f)
                     footerBox.addView(more, lp(MATCH, WRAP).apply { setMargins(indent - dp(1), dp(4), -dp(1), 0) })
-                } else if (mg.list.size > PAGE) {
+                } else if (totalCnt > PAGE) {
                     val less = tv("Show less", 13f, SUB, true).apply {
                         gravity = Gravity.CENTER
                         setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -4295,7 +4558,7 @@ class MainActivity : Activity() {
                 }
             }
 
-            val ui = folderRow(fk, title, cnt(mg.list.size, "transaction"), mg.tot, isOpen) {
+            val ui = folderRow(fk, title, cnt(mg0.totalCount, "transaction"), mg0.tot, isOpen) {
                 if (isOpen) {
                     closeMonthInPlace()
                 } else {
@@ -4312,7 +4575,9 @@ class MainActivity : Activity() {
                 ui.view.isHapticFeedbackEnabled = false
                 ui.view.setOnLongClickListener {
                     buzz()
-                    requestDeleteMonth(key, title, mg.list)
+                    ensureAllTxLoaded()
+                    val mNow = ensureHistory()[key] ?: return@setOnLongClickListener true
+                    requestDeleteMonth(key, title, mNow.list)
                     true
                 }
             }
@@ -4592,6 +4857,8 @@ class MainActivity : Activity() {
             if (file.exists() && !file.delete()) throw java.io.IOException("can't delete")
             File(filesDir, "transactions.jsonl.tmp").delete()
             File(filesDir, "telefon.jsonl").delete()
+            bootFile.delete()
+            File(filesDir, "tx_boot.json.tmp").delete()
         } catch (e: Exception) {
             snack("Couldn't reset data")
             return
@@ -4599,6 +4866,9 @@ class MainActivity : Activity() {
         imgDir().listFiles()?.forEach { it.delete() }
         bmpCache.clear()
         txs.clear()
+        bootDeltas.clear()
+        bootMaxAccId = -1
+        allTxLoaded = true
         invalidateTx()
         autoClose = false
         vibrate = true
@@ -4868,6 +5138,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildBackupJson(): String {
+        ensureAllTxLoaded()
         val o = JSONObject()
             .put("app", "walletfast")
             .put("version", 1)
@@ -5021,7 +5292,8 @@ class MainActivity : Activity() {
         applyCfg(b.cfg)
         saveCfg(true)
         updateWinterChrome()
-        loadTx()
+        bootFile.delete()
+        loadFullTx()
         // photos that nothing uses anymore
         val keep = HashSet<String>()
         accs.forEach { a -> a.img?.let { keep.add(it) } }
@@ -6226,6 +6498,7 @@ class MainActivity : Activity() {
         catDel.setOnClickListener {
             val target = editing
             if (target != null) {
+                ensureAllTxLoaded()
                 // no transaction uses this category: delete right away, no question
                 if (txs.none { it.cat == target.id }) doDelCat()
                 else openConfirmOver("Delete category?", catDelMsg(target), "Delete") { doDelCat() }
@@ -6263,9 +6536,11 @@ class MainActivity : Activity() {
                 val amt = if (kind == 1 && v != 0.0) -v else v
                 val nw = Tx(ed.id, whenMs, acc1, note, amt, if (kind == 2) acc2 else -1, if (kind == 2) "" else picked, ed.tpl, if (kind == 2) v2 else -1.0)
                 if (updateTx(nw)) {
-                    val i = txs.indexOf(ed)
+                    ensureAllTxLoaded()
+                    val i = txs.indexOfFirst { it.id == ed.id }
                     if (i >= 0) txs[i] = nw
                     invalidateTx()
+                    saveBootCache()
                     ok = true
                 } else if (!cfgCorrupt) {
                     snack("Couldn't save entry")
@@ -7584,6 +7859,7 @@ class MainActivity : Activity() {
         catDel.setOnClickListener {
             val target = catEditing
             if (target != null) {
+                ensureAllTxLoaded()
                 // no transaction uses this category: delete right away, no question
                 if (txs.none { it.cat == target.id }) doDelCat()
                 else openConfirmOver("Delete category?", catDelMsg(target), "Delete") { doDelCat() }
