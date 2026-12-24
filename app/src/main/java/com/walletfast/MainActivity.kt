@@ -1486,6 +1486,7 @@ class MainActivity : Activity() {
         "Couldn't delete account" to "Hesap silinemedi",
         "Delete month?" to "Ay silinsin mi?",
         "Delete transaction?" to "İşlem silinsin mi?",
+        "Delete template?" to "Şablon silinsin mi?",
         "Couldn't delete month" to "Ay silinemedi",
         "Hold a month to delete it" to "Silmek için bir aya basılı tut",
         "No gallery app found" to "Galeri uygulaması bulunamadı",
@@ -3015,6 +3016,20 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun requestDeleteTpl(t: Tpl, onDeleteNow: () -> Unit = { deleteTpl(t) }) {
+        val n = tplTxCount(t)
+        if (n == 0) {
+            onDeleteNow()
+            return
+        }
+        val what = cnt(n, "transaction")
+        val msg = if (lang == "tr")
+            "\u201C${t.label}\u201D şablonu silinecek. Bu şablonla yapılmış $what geçmişte kalmaya devam edecek."
+        else
+            "\u201C${t.label}\u201D will be deleted. Its $what will remain in your history."
+        openConfirm("Delete template?", msg, "Delete") { onDeleteNow() }
+    }
+
     private fun deleteTpl(t: Tpl) {
         val i = tpls.indexOf(t)
         if (i < 0) return
@@ -3885,16 +3900,20 @@ class MainActivity : Activity() {
                 h.addView(c, FrameLayout.LayoutParams(MATCH, WRAP).apply { if (win) topMargin = dp(3) })
                 if (win) h.addView(SnowCapView(idx * 17 + 5, insetDp = 10, maxHDp = 4.2f), FrameLayout.LayoutParams(MATCH, dp(7), Gravity.TOP))
                 var removing = false
-                val twoTap = tplTxCount(t) > 0
-                h.addView(
-                    delBadge(twoTap) {
-                        if (removing) return@delBadge
+                val doRemove = {
+                    if (!removing) {
                         removing = true
                         h.isClickable = false
                         stopJiggle(h)
                         h.animate().alpha(0f).scaleX(0.8f).scaleY(0.8f)
                             .setDuration(DUR).setInterpolator(easeOut)
                             .withEndAction { deleteTpl(t) }.start()
+                    }
+                }
+                h.addView(
+                    delBadge {
+                        if (removing) return@delBadge
+                        requestDeleteTpl(t, doRemove)
                     },
                     FrameLayout.LayoutParams(dp(32), dp(32), Gravity.TOP or Gravity.END)
                 )
