@@ -1953,6 +1953,7 @@ class MainActivity : Activity() {
         }
         val m = LinkedHashMap<String, Tx>()
         var maxId = -1
+        var undoCount = 0
         if (file.exists()) {
             file.forEachLine { line ->
                 try {
@@ -1968,7 +1969,10 @@ class MainActivity : Activity() {
                                 acc, o.getString("l"), o.getDouble("a"), to, o.optString("cat", ""), o.optString("tpl", ""), o.optDouble("a2", -1.0)
                             )
                         }
-                        "undo" -> m.remove(o.getString("ref"))
+                        "undo" -> {
+                            m.remove(o.getString("ref"))
+                            undoCount++
+                        }
                         else -> {}
                     }
                 } catch (e: Exception) {
@@ -1977,6 +1981,29 @@ class MainActivity : Activity() {
         }
         // never hand out an id that old lines in the file already use
         if (maxId >= nid) nid = maxId + 1
+        // Compact dead tx+undo pairs once they accumulate (>60 undo lines) using safe atomic temp-file swap
+        if (undoCount > 60 && file.exists()) {
+            try {
+                val tmp = File(filesDir, "transactions.jsonl.tmp")
+                tmp.bufferedWriter().use { w ->
+                    for (x in m.values) {
+                        val o = JSONObject().put("k", "tx").put("id", x.id).put("t", x.t).put("acc", x.acc)
+                            .put("l", x.label).put("a", x.amt)
+                        if (x.to >= 0) o.put("to", x.to)
+                        if (x.cat.isNotEmpty()) o.put("cat", x.cat)
+                        if (x.tpl.isNotEmpty()) o.put("tpl", x.tpl)
+                        if (x.amt2 >= 0.0) o.put("a2", x.amt2)
+                        w.write(o.toString())
+                        w.newLine()
+                    }
+                }
+                if (!tmp.renameTo(file)) {
+                    file.writeText(tmp.readText())
+                    tmp.delete()
+                }
+            } catch (_: Exception) {
+            }
+        }
         txs.clear()
         for (x in m.values) if (accOf(x.acc) != null && (x.to < 0 || accOf(x.to) != null)) txs.add(x)
         invalidateTx()
@@ -4243,9 +4270,12 @@ class MainActivity : Activity() {
                         setPadding(dp(12), dp(10), dp(12), dp(10))
                         background = RippleDrawable(ColorStateList.valueOf(0x26FFFFFF), txBox(KEY), null)
                         setOnClickListener {
+                            val curLim = shown[key] ?: PAGE
+                            val nextLim = if (curLim < PAGE * 2) PAGE * 2 else Int.MAX_VALUE
+                            shown[key] = nextLim
                             val start = rowsBox.childCount
-                            shown[key] = Int.MAX_VALUE   // show everything in this month in-place
-                            for (i in start until mg.list.size) {
+                            val end = Math.min(mg.list.size, nextLim)
+                            for (i in start until end) {
                                 rowsBox.addView(txRow(mg.list[i], df), lp(MATCH, WRAP).apply { setMargins(indent - dp(1), dp(4), -dp(1), 0) })
                             }
                             refreshFooter()
