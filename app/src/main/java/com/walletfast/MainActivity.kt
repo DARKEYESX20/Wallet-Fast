@@ -3078,7 +3078,7 @@ class MainActivity : Activity() {
         else
             "The $what in \u201C$title\u201D will be permanently deleted. Account balances won't change. This can't be undone."
         val copy = list.toList()
-        openConfirm("Delete month?", msg, "Delete") { deleteMonth(key, copy) }
+        openConfirm("Delete month?", msg, "Delete", confirmDelaySec = 3) { deleteMonth(key, copy) }
     }
     private fun deleteMonth(key: Int, list: List<Tx>) {
         val ids = HashSet<String>()
@@ -3816,6 +3816,20 @@ class MainActivity : Activity() {
             p.setMargins(dp(4), dp(4), dp(4), dp(4))
             grid.addView(v, p)
         }
+        // Adaptive template card sizing so Recent Activity stays visible below:
+        // 1-2 templates: full size | 3-4: compact | 5-6+ (capped): extra compact
+        val tplTier = when {
+            tpls.size <= 2 -> 0
+            tpls.size <= 4 -> 1
+            else -> 2
+        }
+        val tplPadV = when (tplTier) { 0 -> 36; 1 -> 18; else -> 11 }
+        val tplLblSp = when (tplTier) { 0 -> 20f; 1 -> 17f; else -> 15f }
+        val tplAmtSp = when (tplTier) { 0 -> 18f; 1 -> 15.5f; else -> 14f }
+        val tplAmtTop = when (tplTier) { 0 -> 4; 1 -> 2; else -> 1 }
+        val tplBoundSp = if (tplTier == 2) 11f else 12f
+        val tplBoundTop = when (tplTier) { 0 -> 6; 1 -> 3; else -> 2 }
+
         val cards = ArrayList<View>()
         tpls.forEachIndexed { idx, t ->
             val bmp = t.img?.let { loadBmp(it) }
@@ -3825,7 +3839,7 @@ class MainActivity : Activity() {
             val c = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(dp(8), dp(36), dp(8), dp(36))
+                setPadding(dp(8), dp(tplPadV), dp(8), dp(tplPadV))
                 val baseBg = when {
                     bmp != null -> imgBg(bmp)
                     t.color != 0 -> fancy(t.color)
@@ -3918,7 +3932,7 @@ class MainActivity : Activity() {
                 }
                 c
             }
-            c.addView(tv(t.label, 20f, tc, true, user = true).apply { gravity = Gravity.CENTER })
+            c.addView(tv(t.label, tplLblSp, tc, true, user = true).apply { gravity = Gravity.CENTER })
             val amtCol = when {
                 t.ask != 0 -> if (light) (if (t.ask == 1) 0xFFC62828.toInt() else 0xFF0B7A55.toInt()) else if (t.ask == 1) DANGER else ACCENT
                 t.amt == 0.0 -> if (light) 0xAA121613.toInt() else if (styled) WHITE_SUB else SUB   // dimmer than the name
@@ -3927,16 +3941,16 @@ class MainActivity : Activity() {
                 else -> ACCENT
             }
             val cardInnerW = (screenW() - dp(36) - dp(16)) / 2 - dp(16)
-            val amtTv = tv(if (t.ask == 1) money("-", "?") else if (t.ask == 2) money("+", "?") else sgn(t.amt), 18f, amtCol, true).apply {
+            val amtTv = tv(if (t.ask == 1) money("-", "?") else if (t.ask == 2) money("+", "?") else sgn(t.amt), tplAmtSp, amtCol, true).apply {
                 gravity = Gravity.CENTER
-                setPadding(0, dp(4), 0, 0)
+                setPadding(0, dp(tplAmtTop), 0, 0)
             }
-            fitText(amtTv, 18f, 12f, cardInnerW)
+            fitText(amtTv, tplAmtSp, 11f, cardInnerW)
             c.addView(amtTv)
             val bound = if (t.acc >= 0) accOf(t.acc) else null
-            if (bound != null) c.addView(tv(bound.name, 12f, if (light) 0xAA121613.toInt() else if (styled) WHITE_SUB else SUB, false, true).apply {
+            if (bound != null) c.addView(tv(bound.name, tplBoundSp, if (light) 0xAA121613.toInt() else if (styled) WHITE_SUB else SUB, false, true).apply {
                 gravity = Gravity.CENTER
-                setPadding(0, dp(6), 0, 0)
+                setPadding(0, dp(tplBoundTop), 0, 0)
             })
             cell(item)
         }
@@ -3947,18 +3961,20 @@ class MainActivity : Activity() {
         val add = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            if (odd) setPadding(dp(8), dp(36), dp(8), dp(36))
-            else setPadding(dp(8), dp(11), dp(8), dp(11))
+            if (odd) setPadding(dp(8), dp(tplPadV), dp(8), dp(tplPadV))
+            else setPadding(dp(8), dp(if (tplTier == 2) 9 else 11), dp(8), dp(if (tplTier == 2) 9 else 11))
             background = tap(if (isWinter()) 0x660B0E15 else BG, wGhost())
             setOnClickListener { openTplEditor(-1) }
         }
         pressFx(add, if (odd) 0.96f else 0.98f)
         val ap: GridLayout.LayoutParams
         if (odd) {
-            add.addView(tv("+", 30f, SUB, true).apply { gravity = Gravity.CENTER })
-            add.addView(tv("New Template", 14f, SUB, true).apply {
+            val plusSp = when (tplTier) { 0 -> 30f; 1 -> 24f; else -> 20f }
+            val addLblSp = if (tplTier == 2) 12.5f else 14f
+            add.addView(tv("+", plusSp, SUB, true).apply { gravity = Gravity.CENTER })
+            add.addView(tv("New Template", addLblSp, SUB, true).apply {
                 gravity = Gravity.CENTER
-                setPadding(0, dp(2), 0, 0)
+                setPadding(0, dp(if (tplTier == 2) 1 else 2), 0, 0)
             })
             // row weight = 1f -> the card stretches to the same height as the template card on its left
             ap = GridLayout.LayoutParams(
@@ -4663,17 +4679,16 @@ class MainActivity : Activity() {
                 }
             }
             headerUi = ui
-            if (edit) {
-                // edit mode: hold a month to delete everything in it
-                ui.view.isHapticFeedbackEnabled = false
-                ui.view.setOnLongClickListener {
-                    buzz()
-                    ensureAllTxLoaded()
-                    val mNow = ensureHistory()[key] ?: return@setOnLongClickListener true
-                    requestDeleteMonth(key, title, mNow.list)
-                    true
-                }
+            // Hold any month (in normal or edit mode) to delete everything in it
+            ui.view.isHapticFeedbackEnabled = false
+            ui.view.setOnLongClickListener {
+                buzz()
+                ensureAllTxLoaded()
+                val mNow = ensureHistory()[key] ?: return@setOnLongClickListener true
+                requestDeleteMonth(key, title, mNow.list)
+                true
             }
+            if (edit) jiggle(ui.view, 0.6f)
             // Month card is slightly wider than its child transactions (-6dp vs -1dp into the 18dp page padding)
             host.addView(ui.view, lp(MATCH, WRAP).apply { setMargins(indent - dp(6), dp(6), -dp(6), 0) })
             host.addView(body, lp(MATCH, WRAP))
@@ -6722,6 +6737,7 @@ class MainActivity : Activity() {
     private fun openConfirm(
         title: String, msg: String, okLabel: String,
         cancelLabel: String = "Cancel", okColor: Int = DANGER, delaySec: Int = 0,
+        confirmDelaySec: Int = 0,
         onOk: () -> Unit
     ) {
         val f = frame ?: return
@@ -6755,30 +6771,21 @@ class MainActivity : Activity() {
         val okBtn = tv(okLabel, 16f, BG, true).apply {
             gravity = Gravity.CENTER
             background = tap(okColor)
-            setOnClickListener {
-                closeSheet()
-                onOk()
-            }
         }
-        pressFx(okBtn, 0.97f)
-        btns.addView(okBtn, lp(0, dp(52), 1.5f))
-        sh.addView(btns)
-
-        // countdown: the button stays disabled (and shows the seconds left) until the time is up
-        if (delaySec > 0) {
-            var left = delaySec
+        fun startCountdown(label: String, secs: Int) {
+            var left = secs
             okBtn.isEnabled = false
             okBtn.alpha = 0.4f
-            okBtn.text = s(okLabel) + " ($left)"
+            okBtn.text = "$label ($left)"
             val tick = object : Runnable {
                 override fun run() {
                     if (sheet !== scrim) return      // the sheet was closed meanwhile
                     left--
                     if (left > 0) {
-                        okBtn.text = s(okLabel) + " ($left)"
+                        okBtn.text = "$label ($left)"
                         okBtn.postDelayed(this, 1000)
                     } else {
-                        okBtn.text = s(okLabel)
+                        okBtn.text = label
                         okBtn.isEnabled = true
                         okBtn.animate().alpha(1f).setDuration(DUR).setInterpolator(ease).start()
                     }
@@ -6786,6 +6793,22 @@ class MainActivity : Activity() {
             }
             okBtn.postDelayed(tick, 1000)
         }
+        var armed = confirmDelaySec <= 0
+        okBtn.setOnClickListener {
+            if (!armed) {
+                armed = true
+                startCountdown(s(okLabel) + "?", confirmDelaySec)
+                return@setOnClickListener
+            }
+            closeSheet()
+            onOk()
+        }
+        pressFx(okBtn, 0.97f)
+        btns.addView(okBtn, lp(0, dp(52), 1.5f))
+        sh.addView(btns)
+
+        // countdown: the button stays disabled (and shows the seconds left) until the time is up
+        if (delaySec > 0) startCountdown(s(okLabel), delaySec)
 
         val sv = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
