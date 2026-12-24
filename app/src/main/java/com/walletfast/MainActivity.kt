@@ -983,6 +983,8 @@ class MainActivity : Activity() {
         private var running = false
         private var startMs = 0L
         private var durMs = 560L
+        private var uStart = 0f
+        private var uEnd = 1f
         private var progress = 0f
         private var onDone: (() -> Unit)? = null
 
@@ -1072,17 +1074,17 @@ class MainActivity : Activity() {
         private val ticker = object : Runnable {
             override fun run() {
                 if (!running) return
-                val u = (SystemClock.uptimeMillis() - startMs).toFloat() / durMs.toFloat()
-                if (u >= 1f) {
+                val raw = (SystemClock.uptimeMillis() - startMs).toFloat() / durMs.toFloat()
+                if (raw >= 1f) {
                     running = false
-                    progress = 1f
-                    visibility = View.GONE
+                    progress = uEnd
                     val cb = onDone
                     onDone = null
+                    if (cb == null) visibility = View.GONE
                     cb?.invoke()
                     return
                 }
-                progress = u.coerceIn(0f, 1f)
+                progress = uStart + raw.coerceIn(0f, 1f) * (uEnd - uStart)
                 invalidate()
                 postOnAnimation(this)
             }
@@ -1092,9 +1094,17 @@ class MainActivity : Activity() {
             removeCallbacks(ticker)
             accent = color
             if (ready && (shaderAccent != color || shaderWinter != isWinter())) rebuildShaders()
-            durMs = if (fast) 380L else 560L
+            if (fast) {
+                uStart = 0.26f
+                uEnd = 0.68f
+                durMs = 130L
+            } else {
+                uStart = 0f
+                uEnd = 1f
+                durMs = 560L
+            }
             onDone = onEnd
-            progress = 0f
+            progress = uStart
             startMs = SystemClock.uptimeMillis()
             running = true
             visibility = View.VISIBLE
