@@ -110,7 +110,8 @@ class MainActivity : Activity() {
         val accs: List<Acc>, val tpls: List<Tpl>, val active: Int,
         val nid: Int, val autoClose: Boolean, val vibrate: Boolean, val lang: String,
         val cats: List<Cat>, val winterMode: Int = 0, val migrated: Boolean = false,
-        val snowHeavy: Boolean = false, val nyMode: Int = 0, val nyBurst: Boolean = false
+        val snowHeavy: Boolean = false, val nyMode: Int = 0, val nyBurst: Boolean = false,
+        val hwMode: Int = 0, val hwSpooky: Boolean = false
     )
 
     // a parsed backup file, checked and ready to be applied
@@ -2453,6 +2454,1171 @@ class MainActivity : Activity() {
         override fun onDraw(c: Canvas) = c.drawPath(path, p)
     }
 
+    // ---------- Halloween theme engine ("Midnight Hollow": Harvest Moon, Haunted Mist Mesh, Flapping Bats, Silk Cobwebs & Embers — 0 alloc onDraw, API 26+) ----------
+
+    // Pre-rounded top-right geometric monoline silk cobweb + tiny gothic spider & amethyst-amber corner glow (DST_IN -> 0 clipPath)
+    private object HalloweenWebAtlas {
+        private var cachedD = -1f
+        private val byRad = HashMap<Int, Bitmap>()
+
+        fun corner(d: Float, radiusPx: Float): Bitmap {
+            if (cachedD != d) {
+                cachedD = d
+                byRad.clear()
+            }
+            val key = Math.round(radiusPx).coerceAtLeast(0)
+            byRad[key]?.let { if (!it.isRecycled) return it }
+
+            val w = (108f * d).toInt().coerceIn(96, 376)
+            val h = (54f * d).toInt().coerceIn(50, 192)
+            val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            val wf = w.toFloat()
+            val hf = h.toFloat()
+
+            // 1. Subtle gothic amethyst mist hugging the top-right curve
+            c.save()
+            c.scale(1.45f, 0.82f, wf * 0.94f, hf * 0.08f)
+            p.shader = RadialGradient(
+                wf * 0.94f, hf * 0.08f, wf * 0.64f,
+                intArrayOf(0x2A9333EA, 0x146B21A8, 0x053B0764, 0x00000000),
+                floatArrayOf(0f, 0.38f, 0.72f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(wf * 0.94f, hf * 0.08f, wf * 0.64f, p)
+            c.restore()
+
+            // 2. Whisper-subtle warm jack-o'-lantern candlelight kiss along upper rim
+            c.save()
+            c.scale(1.28f, 0.68f, wf * 0.68f, hf * 0.02f)
+            p.shader = RadialGradient(
+                wf * 0.68f, hf * 0.02f, wf * 0.38f,
+                intArrayOf(0x1DFB923C, 0x09EA580C, 0x00000000),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(wf * 0.68f, hf * 0.02f, wf * 0.38f, p)
+            c.restore()
+
+            // 3. Razor-thin monoline geometric silk cobweb anchored at top-right corner
+            val ax = wf - 1.4f * d
+            val ay = 1.4f * d
+            val maxR = Math.min(wf * 0.56f, hf * 1.15f)
+            val anglesDeg = floatArrayOf(100f, 118f, 136f, 155f, 173f)
+            val cosA = FloatArray(anglesDeg.size) { i -> Math.cos(Math.toRadians(anglesDeg[i].toDouble())).toFloat() }
+            val sinA = FloatArray(anglesDeg.size) { i -> Math.sin(Math.toRadians(anglesDeg[i].toDouble())).toFloat() }
+
+            val webP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeWidth = Math.max(0.75f, 0.68f * d)
+                shader = RadialGradient(
+                    ax, ay, maxR,
+                    intArrayOf(0x78EDE9FE, 0x48C4B5FD, 0x1E9333EA, 0x009333EA),
+                    floatArrayOf(0f, 0.42f, 0.78f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            val webPath = Path()
+            // Radial silk spokes
+            for (i in anglesDeg.indices) {
+                val len = maxR * (if (i == 0 || i == anglesDeg.lastIndex) 0.88f else 1.0f)
+                webPath.moveTo(ax, ay)
+                webPath.lineTo(ax + cosA[i] * len, ay + sinA[i] * len)
+            }
+            // 4 delicate sagging catenary silk rings
+            val rings = floatArrayOf(0.24f, 0.44f, 0.66f, 0.88f)
+            for (rf in rings) {
+                val r = maxR * rf
+                for (i in 0 until anglesDeg.size - 1) {
+                    val x1 = ax + cosA[i] * r
+                    val y1 = ay + sinA[i] * r
+                    val x2 = ax + cosA[i + 1] * r
+                    val y2 = ay + sinA[i + 1] * r
+                    val midA = Math.toRadians(((anglesDeg[i] + anglesDeg[i + 1]) * 0.5).toDouble())
+                    val sag = r * 0.82f
+                    val cx = ax + Math.cos(midA).toFloat() * sag
+                    val cy = ay + Math.sin(midA).toFloat() * sag
+                    webPath.moveTo(x1, y1)
+                    webPath.quadTo(cx, cy, x2, y2)
+                }
+            }
+            c.drawPath(webPath, webP)
+
+            // Subtle moonlit dewdrop pearls on silk intersections
+            p.shader = null
+            for (ri in 0..2) {
+                val r = maxR * rings[ri]
+                val si = (ri + 1) % (anglesDeg.size - 1)
+                val dx = ax + cosA[si] * r
+                val dy = ay + sinA[si] * r
+                p.color = 0xAAFFF7ED.toInt()
+                c.drawCircle(dx, dy, 0.85f * d, p)
+            }
+
+            // 4. Whisper-fine hanging thread + tiny minimalist gothic spider silhouette
+            val spX = wf - 12.2f * d
+            val spTop = 10.5f * d
+            val spY = Math.min(hf - 12f * d, 30f * d)
+            if (spY > spTop + 6f * d) {
+                val thrP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = Math.max(0.6f, 0.52f * d)
+                    color = 0x52DDD6FE
+                }
+                c.drawLine(spX, spTop, spX, spY - 2.0f * d, thrP)
+                p.color = 0xB8E9D5FF.toInt()
+                c.drawCircle(spX, spY, 1.85f * d, p)              // abdomen
+                c.drawCircle(spX, spY + 2.0f * d, 1.05f * d, p)   // head
+                p.color = 0x90FB923C.toInt()
+                c.drawCircle(spX, spY, 0.55f * d, p)              // tiny ember back-mark
+                thrP.color = 0x96DDD6FE.toInt()
+                thrP.strokeWidth = Math.max(0.65f, 0.58f * d)
+                val legP = Path()
+                for (side in intArrayOf(-1, 1)) {
+                    val s = side.toFloat()
+                    // 4 tiny curved arachnid legs per side
+                    legP.moveTo(spX + s * 0.8f * d, spY + 0.2f * d)
+                    legP.quadTo(spX + s * 3.4f * d, spY - 2.0f * d, spX + s * 4.4f * d, spY - 0.5f * d)
+                    legP.moveTo(spX + s * 0.9f * d, spY + 0.8f * d)
+                    legP.quadTo(spX + s * 3.8f * d, spY - 0.4f * d, spX + s * 4.7f * d, spY + 1.3f * d)
+                    legP.moveTo(spX + s * 0.9f * d, spY + 1.4f * d)
+                    legP.quadTo(spX + s * 3.5f * d, spY + 1.6f * d, spX + s * 4.2f * d, spY + 3.2f * d)
+                    legP.moveTo(spX + s * 0.7f * d, spY + 2.0f * d)
+                    legP.quadTo(spX + s * 2.6f * d, spY + 3.2f * d, spX + s * 3.0f * d, spY + 4.6f * d)
+                }
+                c.drawPath(legP, thrP)
+            }
+
+            if (key > 0) {
+                val r = Math.min(key.toFloat(), Math.min(wf * 0.9f, hf * 0.9f))
+                val mask = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val mc = Canvas(mask)
+                val mp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
+                mc.drawRoundRect(RectF(-r * 2f, 0f, wf, hf + r * 2f), r, r, mp)
+                val xfer = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                }
+                c.drawBitmap(mask, 0f, 0f, xfer)
+                mask.recycle()
+            }
+            byRad[key] = b
+            return b
+        }
+    }
+
+    // Pre-baked eerie haunted mist ribbons deformed smoothly via Canvas.drawBitmapMesh() (2 GPU calls, 0 alloc)
+    private object HalloweenMistAtlas {
+        var mistViolet: Bitmap? = null
+        var mistAmber: Bitmap? = null
+
+        private fun bakeMist(topRgb: Int, midRgb: Int, botRgb: Int, seed: Long): Bitmap {
+            val w = 160
+            val h = 92
+            val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            val wf = w.toFloat()
+            val hf = h.toFloat()
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+
+            // 1. Soft misty atmospheric veil
+            p.shader = LinearGradient(
+                0f, 0f, 0f, hf,
+                intArrayOf(
+                    topRgb,
+                    (0x1C shl 24) or topRgb,
+                    (0x46 shl 24) or midRgb,
+                    (0x66 shl 24) or botRgb,
+                    (0x28 shl 24) or botRgb,
+                    botRgb
+                ),
+                floatArrayOf(0f, 0.18f, 0.48f, 0.76f, 0.92f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawRect(0f, 0f, wf, hf, p)
+
+            // 2. Overlapping soft billowing cloud puffs for natural creeping fog density
+            val rnd = java.util.Random(seed)
+            for (i in 0 until 20) {
+                val cx = (0.06f + rnd.nextFloat() * 0.88f) * wf
+                val cy = (0.32f + rnd.nextFloat() * 0.44f) * hf
+                val rx = (18f + rnd.nextFloat() * 34f)
+                val ry = (12f + rnd.nextFloat() * 20f)
+                val col = if (i % 3 == 0) midRgb else botRgb
+                val al = 0x16 + rnd.nextInt(0x28)
+                c.save()
+                c.scale(1f, ry / rx, cx, cy)
+                p.shader = RadialGradient(
+                    cx, cy, rx,
+                    intArrayOf((al shl 24) or col, ((al / 3) shl 24) or topRgb, col),
+                    floatArrayOf(0f, 0.56f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                c.drawCircle(cx, cy, rx, p)
+                c.restore()
+            }
+
+            // 3. Soft horizontal edge feathering
+            val mask = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val mc = Canvas(mask)
+            val mp = Paint(Paint.ANTI_ALIAS_FLAG)
+            mp.shader = LinearGradient(
+                0f, 0f, wf, 0f,
+                intArrayOf(0x00FFFFFF, 0xCCFFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0xCCFFFFFF.toInt(), 0x00FFFFFF),
+                floatArrayOf(0f, 0.14f, 0.5f, 0.86f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            mc.drawRect(0f, 0f, wf, hf, mp)
+            val xfer = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+            }
+            c.drawBitmap(mask, 0f, 0f, xfer)
+            mask.recycle()
+            return b
+        }
+
+        fun ensure() {
+            if (mistViolet != null) return
+            mistViolet = bakeMist(0x4C1D95, 0x7E22CE, 0xA855F7, 20261031L)
+            mistAmber = bakeMist(0x581C87, 0xC2410C, 0xF97316, 13102026L)
+        }
+    }
+
+    // Pre-baked 4-frame wing-flapping bat silhouettes + will-o'-wisp & jack-o'-lantern ember sprites (<28 KB RAM, 0 alloc onDraw)
+    private object HalloweenSpriteAtlas {
+        var bat0: Bitmap? = null  // wings arched high up
+        var bat1: Bitmap? = null  // wings level mid-stroke
+        var bat2: Bitmap? = null  // wings swept powerfully down
+        var bat3: Bitmap? = null  // wide sleek glide silhouette
+        var emberAmber: Bitmap? = null
+        var emberGold: Bitmap? = null
+        var wispViolet: Bitmap? = null
+        var wispCyan: Bitmap? = null
+        var amberBokeh: Bitmap? = null
+        var violetBokeh: Bitmap? = null
+
+        private fun bakeBat(wingTipY: Float, midJointY: Float, scallopY: Float, spanScale: Float): Bitmap {
+            val w = 48
+            val h = 28
+            val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            val cx = w * 0.5f
+            val cy = h * 0.52f
+
+            val path = Path().apply {
+                // Tiny pointed ears & head
+                moveTo(cx, cy - 2.2f)
+                lineTo(cx + 1.4f, cy - 4.4f)
+                lineTo(cx + 2.5f, cy - 1.8f)
+                // Right wing leading edge -> sharp tip
+                val tipX = cx + 20.5f * spanScale
+                val tipY = cy + wingTipY
+                val midX = cx + 10.5f * spanScale
+                val midY = cy + midJointY
+                quadTo(midX, midY - 2.6f, tipX, tipY)
+                // Scalloped bat wing trailing membrane (2 crisp arches back to body)
+                val sc1X = cx + 12.6f * spanScale
+                val sc1Y = cy + scallopY
+                val sc2X = cx + 5.8f * spanScale
+                val sc2Y = cy + scallopY * 0.72f + 1.8f
+                quadTo(cx + 16.2f * spanScale, cy + (wingTipY + scallopY) * 0.52f - 1.2f, sc1X, sc1Y)
+                quadTo(cx + 9.2f * spanScale, cy + scallopY - 1.4f, sc2X, sc2Y)
+                quadTo(cx + 2.8f * spanScale, cy + 2.4f, cx + 1.2f, cy + 4.4f)
+                // Tail point
+                lineTo(cx, cy + 5.4f)
+                lineTo(cx - 1.2f, cy + 4.4f)
+                // Left wing mirror
+                quadTo(cx - 2.8f * spanScale, cy + 2.4f, cx - 5.8f * spanScale, sc2Y)
+                quadTo(cx - 9.2f * spanScale, cy + scallopY - 1.4f, cx - 12.6f * spanScale, sc1Y)
+                quadTo(cx - 16.2f * spanScale, cy + (wingTipY + scallopY) * 0.52f - 1.2f, cx - 20.5f * spanScale, tipY)
+                quadTo(cx - 10.5f * spanScale, midY - 2.6f, cx - 2.5f, cy - 1.8f)
+                lineTo(cx - 1.4f, cy - 4.4f)
+                close()
+            }
+
+            // Whisper-soft moonlit violet rim aura behind silhouette so bats always read crisply against dark OLED skies
+            val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 1.6f
+                strokeJoin = Paint.Join.ROUND
+                color = 0x52D8B4FE
+            }
+            c.drawPath(path, rimP)
+
+            val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = 0xF2120A1E.toInt()
+            }
+            c.drawPath(path, fillP)
+            return b
+        }
+
+        private fun bakeOrb(size: Int, coreCol: Int, midCol: Int, outerCol: Int): Bitmap {
+            val b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            val cx = size * 0.5f
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.shader = RadialGradient(
+                cx, cx, cx,
+                intArrayOf(coreCol, midCol, outerCol, outerCol and 0x00FFFFFF),
+                floatArrayOf(0f, 0.28f, 0.66f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(cx, cx, cx, p)
+            return b
+        }
+
+        fun ensure() {
+            if (bat0 != null) return
+            bat0 = bakeBat(wingTipY = -9.5f, midJointY = -6.2f, scallopY = -1.5f, spanScale = 0.88f)
+            bat1 = bakeBat(wingTipY = -1.8f, midJointY = -3.4f, scallopY = 2.6f, spanScale = 1.00f)
+            bat2 = bakeBat(wingTipY = 7.4f, midJointY = 1.2f, scallopY = 6.2f, spanScale = 0.90f)
+            bat3 = bakeBat(wingTipY = -4.2f, midJointY = -4.8f, scallopY = 1.8f, spanScale = 1.04f)
+
+            emberAmber = bakeOrb(18, 0xFFFFF7ED.toInt(), 0xECFB923C.toInt(), 0x62EA580C)
+            emberGold = bakeOrb(16, 0xFFFFFBEB.toInt(), 0xE8FDE047.toInt(), 0x56D97706)
+            wispViolet = bakeOrb(26, 0xFFF5F3FF.toInt(), 0xB8C084FC.toInt(), 0x3C7E22CE)
+            wispCyan = bakeOrb(26, 0xFFECFEFF.toInt(), 0xAE67E8F9.toInt(), 0x360891B2)
+            amberBokeh = bakeOrb(24, 0x86FDBA74.toInt(), 0x48FB923C, 0x16C2410C)
+            violetBokeh = bakeOrb(24, 0x82D8B4FE.toInt(), 0x469333EA, 0x16581C87)
+        }
+    }
+
+    // Draws pre-rounded geometric silk cobweb corners, gothic amber-amethyst rim and top candlelight sheen with ZERO clipPath (0 alloc)
+    private inner class HalloweenOverlayDrawable(
+        private val radius: Float,
+        private val topOnly: Boolean = false,
+        private val webAlpha: Float = 0.85f,
+        private val drawRim: Boolean = true
+    ) : Drawable() {
+        private val rimPath = Path()
+        private val rimRect = RectF()
+        private val dst1 = RectF()
+        private val dst2 = RectF()
+        private val bmpP = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val sheenP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val a1 = (webAlpha * 255f).toInt().coerceIn(0, 255)
+        private val a2 = (webAlpha * (if (topOnly) 0.52f else 0.58f) * 255f).toInt().coerceIn(0, 255)
+        private var cachedWeb: Bitmap? = null
+        private var sheenX1 = 0f
+        private var sheenX2 = 0f
+        private var sheenY = 0f
+        private var lastW = -1
+        private var lastH = -1
+
+        private fun rebuild(w: Float, h: Float) {
+            val d = resources.displayMetrics.density
+            if (webAlpha > 0.01f) {
+                val web = HalloweenWebAtlas.corner(d, radius)
+                cachedWeb = web
+                val ww = Math.min(web.width.toFloat(), w * 0.72f)
+                val wh = Math.min(web.height.toFloat(), h * 0.95f)
+                dst1.set(w - ww, 0f, w, wh)
+                dst2.set(-ww, 0f, 0f, wh)
+            }
+            if (drawRim) {
+                rimP.strokeWidth = 0.95f * d
+                rimP.shader = LinearGradient(
+                    0f, 0f, 0f, h,
+                    intArrayOf(0x46FB923C, 0x1E9333EA, 0x2AC084FC),
+                    floatArrayOf(0f, 0.52f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                val ins = rimP.strokeWidth * 0.5f
+                rimRect.set(ins, ins, w - ins, h - ins)
+                if (topOnly) {
+                    rimPath.reset()
+                    rimPath.addRoundRect(rimRect, floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f), Path.Direction.CW)
+                }
+                val pad = Math.min(radius + 4f * d, w * 0.25f)
+                sheenX1 = pad
+                sheenX2 = w - pad
+                sheenY = 1.0f * d
+                sheenP.strokeWidth = 0.85f * d
+                sheenP.shader = LinearGradient(
+                    sheenX1, 0f, sheenX2, 0f,
+                    intArrayOf(0x00FFFFFF, 0x36FB923C, 0x52FED7AA, 0x2EC084FC, 0x00FFFFFF),
+                    floatArrayOf(0f, 0.26f, 0.52f, 0.78f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+        }
+
+        override fun draw(c: Canvas) {
+            val w = bounds.width().toFloat()
+            val h = bounds.height().toFloat()
+            if (w <= 0f || h <= 0f) return
+            if (bounds.width() != lastW || bounds.height() != lastH) {
+                lastW = bounds.width()
+                lastH = bounds.height()
+                rebuild(w, h)
+            }
+            c.save()
+            c.translate(bounds.left.toFloat(), bounds.top.toFloat())
+            if (webAlpha > 0.01f) {
+                val web = cachedWeb ?: HalloweenWebAtlas.corner(resources.displayMetrics.density, radius).also { cachedWeb = it }
+                bmpP.alpha = a1
+                c.drawBitmap(web, null, dst1, bmpP)
+                if (topOnly) {
+                    c.save()
+                    c.scale(-1f, 1f, w * 0.5f, 0f)
+                    bmpP.alpha = a2
+                    c.drawBitmap(web, null, dst1, bmpP)
+                    c.restore()
+                } else {
+                    c.save()
+                    c.translate(0f, h)
+                    c.scale(-1f, -1f)
+                    bmpP.alpha = a2
+                    c.drawBitmap(web, null, dst2, bmpP)
+                    c.restore()
+                }
+            }
+            if (drawRim) {
+                if (topOnly) c.drawPath(rimPath, rimP)
+                else c.drawRoundRect(rimRect, radius, radius, rimP)
+                if (sheenX2 > sheenX1 + 8f) c.drawLine(sheenX1, sheenY, sheenX2, sheenY, sheenP)
+            }
+            c.restore()
+        }
+
+        override fun setAlpha(a: Int) {}
+        override fun setColorFilter(cf: ColorFilter?) {}
+
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    // Creeping violet mist ridge + glowing jack-o'-lantern amber crest crowning the bottom nav bar (precomputed, 0 alloc onDraw)
+    private inner class NavHalloweenMistView : View(this@MainActivity) {
+        private val barFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF0C0910.toInt() }
+        private val mistP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val lineP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val dotP = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val mistPath = Path()
+        private var lineY = 0f
+        private var ember1X = 0f
+        private var ember2X = 0f
+        private var emberR = 0f
+
+        init {
+            isClickable = false
+            isFocusable = false
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w <= 0 || h <= 0) return
+            val d = resources.displayMetrics.density
+            val wf = w.toFloat()
+            val hf = h.toFloat()
+            lineY = hf - 1.2f * d
+            ember1X = wf * 0.17f
+            ember2X = wf * 0.83f
+            emberR = 2.0f * d
+
+            val steps = Math.max(24, (wf / (3.0f * d)).toInt().coerceAtMost(120))
+            mistPath.reset()
+            mistPath.moveTo(0f, hf)
+            for (i in 0..steps) {
+                val u = i.toFloat() / steps
+                val wave = 0.42f +
+                        0.32f * Math.sin((u * 3.1f * Math.PI + 0.9f).toDouble()).toFloat() +
+                        0.18f * Math.sin((u * 7.2f * Math.PI + 2.1f).toDouble()).toFloat()
+                mistPath.lineTo(u * wf, lineY - (5.6f * d) * wave.coerceIn(0.18f, 1f))
+            }
+            mistPath.lineTo(wf, hf)
+            mistPath.close()
+
+            mistP.shader = LinearGradient(
+                0f, 0f, 0f, hf,
+                intArrayOf(0x3E9333EA, 0x1E6B21A8, 0x0A3B0764),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            lineP.strokeWidth = 1.05f * d
+            lineP.shader = LinearGradient(
+                0f, 0f, wf, 0f,
+                intArrayOf(0x1CF97316, 0x62FB923C, 0x90FED7AA.toInt(), 0x62C084FC, 0x1C9333EA),
+                floatArrayOf(0f, 0.25f, 0.50f, 0.76f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+
+        override fun onDraw(c: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            c.drawRect(0f, lineY, w, h, barFill)
+            c.drawPath(mistPath, mistP)
+            c.drawLine(0f, lineY, w, lineY, lineP)
+            dotP.color = 0x55FB923C
+            c.drawCircle(ember1X, lineY, emberR * 1.9f, dotP)
+            c.drawCircle(ember2X, lineY, emberR * 1.9f, dotP)
+            dotP.color = 0xDCFED7AA.toInt()
+            c.drawCircle(ember1X, lineY, emberR * 0.75f, dotP)
+            c.drawCircle(ember2X, lineY, emberR * 0.75f, dotP)
+        }
+    }
+
+    // Pre-baked TPDF-dithered haunted midnight sky with glowing Harvest Moon & wispy cloud veil (1 GPU blit, 0 OLED banding)
+    private inner class HalloweenSkyDrawable : Drawable() {
+        private val bgP = Paint().apply { color = BG }
+        private val bmpP = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val dst = RectF()
+        private var cachedSky: Bitmap? = null
+        private var skyH = 0f
+        private var lastW = -1
+        private var lastH = -1
+        private var lastTop = -1
+
+        private fun bakeSky(vw: Int, sh: Float) {
+            val bw = Math.min(vw, 440).coerceAtLeast(160)
+            val bh = ((sh / vw.coerceAtLeast(1)) * bw).toInt().coerceIn(100, 390)
+            val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            val wf = bw.toFloat()
+            val hf = bh.toFloat()
+            val sc = bw.toFloat() / vw.coerceAtLeast(1).toFloat()
+            val d = resources.displayMetrics.density * sc
+
+            // 1. Deep haunted obsidian-plum zenith -> gothic violet -> pure OLED BG
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.shader = LinearGradient(
+                0f, 0f, 0f, hf,
+                intArrayOf(0xFF150A22.toInt(), 0xFF0F0819.toInt(), 0xFF0A0710.toInt(), BG),
+                floatArrayOf(0f, 0.36f, 0.74f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawRect(0f, 0f, wf, hf, p)
+
+            // 2. Eerie amethyst atmospheric mist wash in upper-left sky
+            c.save()
+            c.rotate(-8f, wf * 0.26f, hf * 0.24f)
+            c.scale(1.85f, 0.56f, wf * 0.26f, hf * 0.24f)
+            p.shader = RadialGradient(
+                wf * 0.26f, hf * 0.24f, wf * 0.52f,
+                intArrayOf(0x229333EA, 0x116B21A8, 0x00240B38),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(wf * 0.26f, hf * 0.24f, wf * 0.52f, p)
+            c.restore()
+
+            // 3. Luminous Harvest Moon in upper-right sky (positioned clear of white header icons, soft corona + lunar maria + cloud veil)
+            val mx = wf * 0.82f
+            val my = (insetTop * sc) + 82f * d
+            val mr = 24f * d
+
+            // Outer ambient moonlight + amethyst corona
+            p.shader = RadialGradient(
+                mx, my, mr * 5.2f,
+                intArrayOf(0x2CFDE68A, 0x18F59E0B, 0x109333EA, 0x00150A22),
+                floatArrayOf(0f, 0.26f, 0.58f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(mx, my, mr * 5.2f, p)
+
+            // Velvety warm harvest-gold lunar disc (rich atmosphere without washing out foreground icons)
+            p.shader = RadialGradient(
+                mx - mr * 0.28f, my - mr * 0.26f, mr * 1.35f,
+                intArrayOf(0xA8FFF5D6.toInt(), 0x90F5C96B.toInt(), 0x6EC87F32.toInt()),
+                floatArrayOf(0f, 0.58f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(mx, my, mr, p)
+
+            // Whisper-subtle lunar maria craters (natural full moon texture)
+            p.shader = null
+            p.color = 0x1B6B4620
+            c.drawCircle(mx - mr * 0.26f, my - mr * 0.14f, mr * 0.30f, p)
+            c.drawCircle(mx + mr * 0.22f, my - mr * 0.24f, mr * 0.22f, p)
+            c.drawCircle(mx + mr * 0.12f, my + mr * 0.26f, mr * 0.28f, p)
+            p.color = 0x14503214
+            c.drawCircle(mx - mr * 0.38f, my + mr * 0.22f, mr * 0.18f, p)
+
+            // Translucent dark wispy cloud band softly veiling the lower edge of the moon
+            c.save()
+            c.scale(2.4f, 0.42f, mx + mr * 0.25f, my + mr * 0.72f)
+            p.shader = RadialGradient(
+                mx + mr * 0.25f, my + mr * 0.72f, mr * 1.15f,
+                intArrayOf(0x88130A20.toInt(), 0x4C130A20, 0x00130A20),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(mx + mr * 0.25f, my + mr * 0.72f, mr * 1.15f, p)
+            c.restore()
+
+            // 4. Faint warm jack-o'-lantern ember horizon glow in lower-left sky
+            c.save()
+            c.scale(1.5f, 0.55f, wf * 0.14f, hf * 0.62f)
+            p.shader = RadialGradient(
+                wf * 0.14f, hf * 0.62f, wf * 0.44f,
+                intArrayOf(0x16F97316, 0x08B45309, 0x00000000),
+                floatArrayOf(0f, 0.50f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(wf * 0.14f, hf * 0.62f, wf * 0.44f, p)
+            c.restore()
+
+            // 5. Fine 1-LSB TPDF dither so OLED displays have zero banding in deep purples
+            val px = IntArray(bw * bh)
+            bmp.getPixels(px, 0, bw, 0, 0, bw, bh)
+            var seed = 0x1031BEEF
+            for (i in px.indices) {
+                seed = seed * 1664525 + 1013904223
+                val t1 = ((seed ushr 16) and 0xFF)
+                seed = seed * 1664525 + 1013904223
+                val t2 = ((seed ushr 16) and 0xFF)
+                val dth = (t1 - t2) shr 8
+                if (dth != 0) {
+                    val col = px[i]
+                    val r = ((col ushr 16) and 0xFF) + dth
+                    val g = ((col ushr 8) and 0xFF) + dth
+                    val b = (col and 0xFF) + dth
+                    px[i] = (0xFF shl 24) or
+                            (r.coerceIn(0, 255) shl 16) or
+                            (g.coerceIn(0, 255) shl 8) or
+                            b.coerceIn(0, 255)
+                }
+            }
+            bmp.setPixels(px, 0, bw, 0, 0, bw, bh)
+            cachedSky?.recycle()
+            cachedSky = bmp
+        }
+
+        override fun draw(c: Canvas) {
+            val w = bounds.width()
+            val h = bounds.height()
+            if (w <= 0 || h <= 0) return
+            if (w != lastW || h != lastH || insetTop != lastTop) {
+                lastW = w
+                lastH = h
+                lastTop = insetTop
+                skyH = Math.min(h.toFloat(), 325f * resources.displayMetrics.density + insetTop)
+                bakeSky(w, skyH)
+                dst.set(bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), bounds.top + skyH)
+            }
+            c.drawRect(bounds, bgP)
+            cachedSky?.let { if (!it.isRecycled) c.drawBitmap(it, null, dst, bmpP) }
+        }
+
+        override fun setAlpha(a: Int) {}
+        override fun setColorFilter(cf: ColorFilter?) {}
+
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun getOpacity(): Int = PixelFormat.OPAQUE
+    }
+
+    // Ultra-lightweight Halloween renderer: undulating haunted mist mesh + 4-frame flapping bats + drifting will-o'-wisps + rising hearth embers (0 alloc, 0 trig in hot loop)
+    private inner class HalloweenFxView(private val fg: Boolean) : View(this@MainActivity) {
+        private val maxBats = if (fg) 0 else 9
+        private val normalBats = if (fg) 0 else 4
+        private val maxWisps = if (fg) 0 else 11
+        private val normalWisps = if (fg) 0 else 5
+        private val maxEmbers = if (fg) 11 else 44
+        private val normalEmbers = if (fg) 5 else 18
+        private val starCount = if (fg) 0 else 14
+
+        // Pre-allocated 14x2 vertex mesh buffers for billowing haunted mist curtains (0 alloc)
+        private val mCols = 14
+        private val mRows = 2
+        private val mVerts = FloatArray((mCols + 1) * (mRows + 1) * 2)
+        private val mColors = IntArray((mCols + 1) * (mRows + 1))
+        private val mEdgeEnv = FloatArray(mCols + 1) { c ->
+            val u = c.toFloat() / mCols.toFloat()
+            Math.pow(Math.sin(u * Math.PI), 0.70).toFloat()
+        }
+
+        // Animated flying bats
+        private val bX = FloatArray(maxBats)
+        private val bBaseY = FloatArray(maxBats)
+        private val bVx = FloatArray(maxBats)
+        private val bBobAmp = FloatArray(maxBats)
+        private val bBobSpd = FloatArray(maxBats)
+        private val bPhase = FloatArray(maxBats)
+        private val bFlapPhase = FloatArray(maxBats)
+        private val bFlapSpd = FloatArray(maxBats)
+        private val bSz = FloatArray(maxBats)
+        private val bAlpha = FloatArray(maxBats)
+
+        // Ethereal floating will-o'-wisps
+        private val wX = FloatArray(maxWisps)
+        private val wY = FloatArray(maxWisps)
+        private val wAmpX = FloatArray(maxWisps)
+        private val wAmpY = FloatArray(maxWisps)
+        private val wSpd = FloatArray(maxWisps)
+        private val wPhase = FloatArray(maxWisps)
+        private val wSz = FloatArray(maxWisps)
+        private val wCyan = BooleanArray(maxWisps)
+        private val wAlpha = FloatArray(maxWisps)
+
+        // Rising jack-o'-lantern embers (back) or soft cinema bokeh (front)
+        private val eX = FloatArray(maxEmbers)
+        private val eY = FloatArray(maxEmbers)
+        private val eVy = FloatArray(maxEmbers)
+        private val eSwayAmp = FloatArray(maxEmbers)
+        private val eSwaySpd = FloatArray(maxEmbers)
+        private val ePhase = FloatArray(maxEmbers)
+        private val eSz = FloatArray(maxEmbers)
+        private val eKind = IntArray(maxEmbers)
+        private val eAlpha = FloatArray(maxEmbers)
+
+        // Eerie upper-sky stars
+        private val stX = FloatArray(starCount)
+        private val stY = FloatArray(starCount)
+        private val stR = FloatArray(starCount)
+        private val stPhase = FloatArray(starCount)
+        private val stSpd = FloatArray(starCount)
+
+        private val spriteP = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val mistP = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val starP = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val flashP = Paint()
+        private val dst = RectF()
+        private var inited = false
+        private var running = false
+        private var lastMs = 0L
+        private var elapsed = 0f
+        private var nextStormT = 4.5f
+        private var stormTimer = -1f
+        private var rngState = if (fg) 0x3110C0DE else 0x1031F00D
+        var scrollShift = 0f
+
+        init {
+            isClickable = false
+            isFocusable = false
+            visibility = View.GONE
+        }
+
+        private fun nextRand(): Float {
+            rngState = rngState * 1664525 + 1013904223
+            return ((rngState ushr 8) and 0xFFFFFF) / 16777216f
+        }
+
+        private fun activeBats(): Int = if (hwSpooky) maxBats else normalBats
+        private fun activeWisps(): Int = if (hwSpooky) maxWisps else normalWisps
+        private fun activeEmbers(): Int = if (hwSpooky) maxEmbers else normalEmbers
+
+        private fun seedParticles(w: Int, h: Int) {
+            val d = resources.displayMetrics.density
+            HalloweenSpriteAtlas.ensure()
+            if (!fg) HalloweenMistAtlas.ensure()
+            val topBase = insetTop.toFloat() + 20f * d
+            val batSpan = Math.min(h * 0.36f, 245f * d)
+
+            for (i in 0 until maxBats) {
+                val depth = 0.56f + (i % 3) * 0.22f + nextRand() * 0.14f
+                val dir = if (i % 2 == 0) 1f else -1f
+                bX[i] = w * (0.06f + nextRand() * 0.88f)
+                bBaseY[i] = topBase + batSpan * (0.10f + nextRand() * 0.78f)
+                bVx[i] = dir * (28f + nextRand() * 34f) * d * depth
+                bBobAmp[i] = (8f + nextRand() * 14f) * d * depth
+                bBobSpd[i] = 1.05f + nextRand() * 0.95f
+                bPhase[i] = nextRand() * 6.283f
+                bFlapPhase[i] = nextRand() * 6.283f
+                bFlapSpd[i] = 24f + nextRand() * 13f
+                bSz[i] = (17f + nextRand() * 11f) * d * depth
+                bAlpha[i] = (0.48f + depth * 0.38f).coerceIn(0.45f, 0.92f)
+            }
+            for (i in 0 until maxWisps) {
+                wX[i] = w * (0.08f + nextRand() * 0.84f)
+                wY[i] = topBase + nextRand() * Math.min(h * 0.62f, 440f * d)
+                wAmpX[i] = (18f + nextRand() * 34f) * d
+                wAmpY[i] = (12f + nextRand() * 24f) * d
+                wSpd[i] = 0.28f + nextRand() * 0.34f
+                wPhase[i] = nextRand() * 6.283f
+                wSz[i] = (10f + nextRand() * 9f) * d
+                wCyan[i] = i % 3 == 0
+                wAlpha[i] = 0.34f + nextRand() * 0.34f
+            }
+            for (i in 0 until maxEmbers) {
+                eX[i] = nextRand() * w
+                eY[i] = nextRand() * h
+                ePhase[i] = nextRand() * 6.283f
+                if (fg) {
+                    eKind[i] = i % 2
+                    eSz[i] = (10f + nextRand() * 7f) * d
+                    eVy[i] = -(9f + nextRand() * 9f) * d
+                    eSwayAmp[i] = (9f + nextRand() * 13f) * d
+                    eSwaySpd[i] = 0.45f + nextRand() * 0.45f
+                    eAlpha[i] = 0.09f + nextRand() * 0.10f
+                } else {
+                    eKind[i] = if (i % 3 == 0) 1 else 0
+                    eSz[i] = (2.6f + nextRand() * 3.0f) * d
+                    eVy[i] = -(15f + nextRand() * 22f) * d
+                    eSwayAmp[i] = (8f + nextRand() * 14f) * d
+                    eSwaySpd[i] = 0.70f + nextRand() * 0.80f
+                    eAlpha[i] = 0.40f + nextRand() * 0.42f
+                }
+            }
+            for (i in 0 until starCount) {
+                stX[i] = nextRand() * w
+                stY[i] = insetTop.toFloat() + nextRand() * Math.min(h * 0.30f, 230f * d)
+                stR[i] = (0.55f + nextRand() * 0.65f) * d
+                stPhase[i] = nextRand() * 6.283f
+                stSpd[i] = 0.65f + nextRand() * 1.15f
+            }
+            inited = true
+        }
+
+        private val ticker = object : Runnable {
+            override fun run() {
+                if (!running) return
+                val now = SystemClock.uptimeMillis()
+                val diff = now - lastMs
+                if (diff < 12L) {
+                    postOnAnimation(this)
+                    return
+                }
+                val dt = (diff / 1000f).coerceIn(0.001f, 0.05f)
+                lastMs = now
+                elapsed += dt
+                if (elapsed > 3600f) elapsed -= 3600f
+                val w = width.toFloat()
+                val h = height.toFloat()
+                if (inited && w > 0f && h > 0f) {
+                    val d = resources.displayMetrics.density
+                    val spooky = hwSpooky
+                    if (!fg) {
+                        val bCnt = activeBats()
+                        val batSpdMul = if (spooky) 1.24f else 1.0f
+                        val topBase = insetTop.toFloat() + 20f * d
+                        val batSpan = Math.min(h * 0.36f, 245f * d)
+                        for (i in 0 until bCnt) {
+                            bX[i] += bVx[i] * batSpdMul * dt
+                            bFlapPhase[i] = (bFlapPhase[i] + bFlapSpd[i] * dt) % 6.283185f
+                            val pad = bSz[i] * 1.8f
+                            if (bVx[i] > 0f && bX[i] > w + pad) {
+                                bX[i] = -pad
+                                bBaseY[i] = topBase + batSpan * (0.10f + nextRand() * 0.78f)
+                            } else if (bVx[i] < 0f && bX[i] < -pad) {
+                                bX[i] = w + pad
+                                bBaseY[i] = topBase + batSpan * (0.10f + nextRand() * 0.78f)
+                            }
+                        }
+                        // Gentle distant storm glow timer (only in Haunted Night mode)
+                        if (spooky) {
+                            if (stormTimer >= 0f) {
+                                stormTimer += dt
+                                if (stormTimer > 0.55f) {
+                                    stormTimer = -1f
+                                    nextStormT = 7.5f + nextRand() * 5.0f
+                                }
+                            } else {
+                                nextStormT -= dt
+                                if (nextStormT <= 0f) stormTimer = 0f
+                            }
+                        } else {
+                            stormTimer = -1f
+                        }
+                    }
+
+                    val eCnt = activeEmbers()
+                    val emSpdMul = if (spooky) 1.38f else 1.0f
+                    val wind = (if (spooky) 12f else 4.5f) * d * fastSin(elapsed * 0.32f)
+                    for (i in 0 until eCnt) {
+                        eY[i] += eVy[i] * emSpdMul * dt
+                        eX[i] += wind * dt
+                        val pad = eSz[i] * 1.8f
+                        if (eY[i] < -pad) {
+                            eY[i] = h + pad
+                            eX[i] = ((eX[i] + w * 0.39f + i * 27f) % w + w) % w
+                        }
+                        if (eX[i] > w + pad) eX[i] -= w + pad * 2f
+                        else if (eX[i] < -pad) eX[i] += w + pad * 2f
+                    }
+                }
+                invalidate()
+                postOnAnimation(this)
+            }
+        }
+
+        fun setActive(on: Boolean) {
+            if (on) {
+                visibility = View.VISIBLE
+                if (!inited && width > 0 && height > 0) seedParticles(width, height)
+                if (!running) {
+                    running = true
+                    lastMs = SystemClock.uptimeMillis()
+                    postOnAnimation(ticker)
+                }
+            } else {
+                running = false
+                removeCallbacks(ticker)
+                visibility = View.GONE
+            }
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w > 0 && h > 0 && (running || visibility == View.VISIBLE)) seedParticles(w, h)
+        }
+
+        override fun onDetachedFromWindow() {
+            super.onDetachedFromWindow()
+            running = false
+            removeCallbacks(ticker)
+        }
+
+        // Draws one slowly billowing spectral mist ribbon via 14x2 GPU vertex mesh (0 alloc, 0 trig)
+        private fun drawMistRibbon(
+            c: Canvas, bmp: Bitmap, w: Float, topFade: Float,
+            baseY: Float, ribbonH: Float, driftSpd: Float, waveFreq: Float,
+            ampY: Float, foldX: Float, phaseOff: Float, maxAlpha: Float
+        ) {
+            val cols1 = mCols + 1
+            val xStart = -w * 0.08f
+            val xSpan = w * 1.16f
+            val t = elapsed
+            for (col in 0..mCols) {
+                val u = col.toFloat() / mCols.toFloat()
+                val baseX = xStart + u * xSpan
+                val wBot = fastSin(u * waveFreq - t * driftSpd + phaseOff) * ampY +
+                        fastSin(u * (waveFreq * 1.7f) + t * (driftSpd * 0.55f) + phaseOff * 1.5f) * (ampY * 0.40f)
+                val wTop = fastSin(u * waveFreq - t * driftSpd + phaseOff - 0.85f) * (ampY * 0.72f)
+                val fxBot = fastSin(u * (waveFreq * 1.1f) - t * (driftSpd * 0.7f) + phaseOff) * foldX
+                val fxTop = fastSin(u * (waveFreq * 1.1f) - t * (driftSpd * 0.7f) + phaseOff + 0.9f) * (foldX * 0.70f)
+                val localH = ribbonH * (0.80f + 0.26f * (0.5f + 0.5f * fastSin(u * 4.4f + t * 0.55f + phaseOff)))
+                val y2 = baseY + wBot
+                val y1 = y2 - localH * 0.50f + (wTop - wBot) * 0.35f
+                val y0 = y2 - localH + (wTop - wBot) * 0.50f
+
+                val i0 = col
+                val i1 = cols1 + col
+                val i2 = cols1 * 2 + col
+                mVerts[i0 * 2] = baseX + fxTop
+                mVerts[i0 * 2 + 1] = y0
+                mVerts[i1 * 2] = baseX + (fxBot + fxTop) * 0.5f
+                mVerts[i1 * 2 + 1] = y1
+                mVerts[i2 * 2] = baseX + fxBot
+                mVerts[i2 * 2 + 1] = y2
+
+                val breath = 0.45f + 0.55f * (0.5f + 0.5f * fastSin(u * 5.2f - t * (driftSpd * 0.9f) + phaseOff))
+                val env = mEdgeEnv[col] * topFade * breath * maxAlpha
+                val a2 = (env * 235f).toInt().coerceIn(0, 220)
+                val a1 = (env * 0.82f * 235f).toInt().coerceIn(0, 195)
+                val a0 = (env * 0.42f * 235f).toInt().coerceIn(0, 120)
+                mColors[i0] = (a0 shl 24) or 0xFFFFFF
+                mColors[i1] = (a1 shl 24) or 0xFFFFFF
+                mColors[i2] = (a2 shl 24) or 0xFFFFFF
+            }
+            mistP.alpha = 255
+            c.drawBitmapMesh(bmp, mCols, mRows, mVerts, 0, mColors, 0, mistP)
+        }
+
+        override fun onDraw(c: Canvas) {
+            if (!inited) return
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val d = resources.displayMetrics.density
+            val spooky = hwSpooky
+
+            if (!fg) {
+                val topFade = (1f - (scrollShift / (310f * d))).coerceIn(0f, 1f)
+                // 1. Optional gentle distant storm pulse in upper clouds (Haunted Night mode only)
+                if (stormTimer >= 0f && topFade > 0.05f) {
+                    val s = stormTimer
+                    val pulse = when {
+                        s < 0.08f -> s / 0.08f
+                        s < 0.19f -> 1f - (s - 0.08f) / 0.11f
+                        s < 0.27f -> ((s - 0.19f) / 0.08f) * 0.65f
+                        s < 0.52f -> (1f - (s - 0.27f) / 0.25f) * 0.65f
+                        else -> 0f
+                    }
+                    val fa = (pulse * topFade * 28f).toInt().coerceIn(0, 32)
+                    if (fa > 0) {
+                        flashP.color = (fa shl 24) or 0xD8B4FE
+                        c.drawRect(0f, 0f, w, Math.min(h, 280f * d + insetTop), flashP)
+                    }
+                }
+
+                // 2. Undulating haunted violet & amber mist ribbons (2 GPU mesh draws)
+                if (topFade > 0.02f) {
+                    val mv = HalloweenMistAtlas.mistViolet
+                    val ma = HalloweenMistAtlas.mistAmber
+                    val yAnchor = insetTop.toFloat() - scrollShift * 0.14f
+                    val mMul = if (spooky) 1.30f else 1.0f
+                    if (mv != null) {
+                        drawMistRibbon(
+                            c, mv, w, topFade,
+                            baseY = yAnchor + 165f * d,
+                            ribbonH = 140f * d,
+                            driftSpd = if (spooky) 0.72f else 0.48f,
+                            waveFreq = 4.2f,
+                            ampY = 18f * d,
+                            foldX = 18f * d,
+                            phaseOff = 0.5f,
+                            maxAlpha = (0.64f * mMul).coerceAtMost(0.88f)
+                        )
+                    }
+                    if (ma != null) {
+                        drawMistRibbon(
+                            c, ma, w, topFade,
+                            baseY = yAnchor + 195f * d,
+                            ribbonH = 112f * d,
+                            driftSpd = if (spooky) -0.58f else -0.36f,
+                            waveFreq = 5.0f,
+                            ampY = 14f * d,
+                            foldX = 15f * d,
+                            phaseOff = 2.8f,
+                            maxAlpha = (0.34f * mMul).coerceAtMost(0.52f)
+                        )
+                    }
+
+                    // 3. Eerie twinkling upper-sky stars
+                    val starShift = scrollShift * 0.04f
+                    for (i in 0 until starCount) {
+                        val syPos = stY[i] - starShift
+                        if (syPos < -4f) continue
+                        val tw = 0.25f + 0.75f * (0.5f + 0.5f * fastSin(elapsed * stSpd[i] + stPhase[i]))
+                        val a = (tw * topFade * 135f).toInt().coerceIn(14, 150)
+                        starP.color = (a shl 24) or if (i % 3 == 0) 0xE9D5FF else 0xFEF3C7
+                        c.drawCircle(stX[i], syPos, stR[i], starP)
+                    }
+
+                    // 4. 4-frame wing-flapping silhouette bats crossing the Harvest Moon & haunted sky
+                    val b0 = HalloweenSpriteAtlas.bat0
+                    val b1 = HalloweenSpriteAtlas.bat1
+                    val b2 = HalloweenSpriteAtlas.bat2
+                    val b3 = HalloweenSpriteAtlas.bat3
+                    if (b0 != null && b1 != null && b2 != null && b3 != null) {
+                        val batShift = scrollShift * 0.18f
+                        val bCnt = activeBats()
+                        for (i in 0 until bCnt) {
+                            val bobPhase = elapsed * bBobSpd[i] + bPhase[i]
+                            val py = bBaseY[i] + fastSin(bobPhase) * bBobAmp[i] - batShift
+                            if (py < -30f || py > h + 30f) continue
+                            val px = bX[i]
+                            // Smooth gliding pause every few seconds, otherwise natural 4-frame wingbeat
+                            val gliding = fastSin(elapsed * 0.85f + bPhase[i]) > 0.74f
+                            val wWave = fastSin(bFlapPhase[i])
+                            val bmp = when {
+                                gliding -> b3
+                                wWave > 0.36f -> b0
+                                wWave < -0.36f -> b2
+                                else -> b1
+                            }
+                            // Derivative of bob gives climb/dive velocity for natural aerodynamic banking tilt
+                            val vyApprox = fastSin(bobPhase + 1.570796f) * bBobAmp[i] * bBobSpd[i]
+                            val slope = (vyApprox / (Math.abs(bVx[i]) + 18f * d)).coerceIn(-0.42f, 0.42f)
+                            val tiltDeg = slope * (if (bVx[i] >= 0f) 24f else -24f)
+                            val pulseScale = if (gliding) 1.02f else (0.96f + 0.06f * wWave)
+                            val hw = bSz[i] * 0.56f * pulseScale
+                            val hh = hw * (28f / 48f)
+                            spriteP.alpha = (bAlpha[i] * topFade * 255f).toInt().coerceIn(0, 240)
+                            c.save()
+                            c.rotate(tiltDeg, px, py)
+                            dst.set(px - hw, py - hh, px + hw, py + hh)
+                            c.drawBitmap(bmp, null, dst, spriteP)
+                            c.restore()
+                        }
+                    }
+                }
+
+                // 5. Floating spectral will-o'-wisps (slow figure-8 bioluminescent drift)
+                val wV = HalloweenSpriteAtlas.wispViolet
+                val wC = HalloweenSpriteAtlas.wispCyan
+                if (wV != null && wC != null) {
+                    val wCnt = activeWisps()
+                    val wShift = scrollShift * 0.10f
+                    for (i in 0 until wCnt) {
+                        val t = elapsed * wSpd[i] + wPhase[i]
+                        val px = wX[i] + fastSin(t) * wAmpX[i]
+                        val py = wY[i] + fastSin(t * 2f + 0.7f) * wAmpY[i] - wShift
+                        if (py < -40f || py > h + 40f) continue
+                        val breath = 0.45f + 0.55f * (0.5f + 0.5f * fastSin(elapsed * 1.8f + wPhase[i]))
+                        val half = wSz[i] * (0.85f + 0.25f * breath) * 0.5f
+                        spriteP.alpha = (wAlpha[i] * breath * (if (spooky) 1.22f else 1f) * 255f).toInt().coerceIn(18, 225)
+                        dst.set(px - half, py - half, px + half, py + half)
+                        c.drawBitmap(if (wCyan[i]) wC else wV, null, dst, spriteP)
+                    }
+                }
+            }
+
+            // 6. Rising jack-o'-lantern candle embers (back) or soft amber/violet bokeh (front)
+            val emA = HalloweenSpriteAtlas.emberAmber ?: return
+            val emG = HalloweenSpriteAtlas.emberGold ?: return
+            val bkA = HalloweenSpriteAtlas.amberBokeh ?: return
+            val bkV = HalloweenSpriteAtlas.violetBokeh ?: return
+            val eCnt = activeEmbers()
+            val boost = if (spooky) 1.18f else 1.0f
+            for (i in 0 until eCnt) {
+                val dx = fastSin(elapsed * eSwaySpd[i] + ePhase[i]) * eSwayAmp[i]
+                val paraY = if (fg) scrollShift * 0.17f else scrollShift * 0.08f
+                val s = eSz[i]
+                val half = s * 0.5f
+                var px = eX[i] + dx
+                if (px < -s) px += w + s * 2f
+                else if (px > w + s) px -= w + s * 2f
+                var py = (eY[i] - paraY) % (h + s * 2f)
+                if (py < -s) py += h + s * 2f
+                val flicker = if (fg) 1f else (0.58f + 0.42f * fastSin(elapsed * 5.2f + ePhase[i]))
+                spriteP.alpha = (eAlpha[i] * boost * flicker * 255f).toInt().coerceIn(10, if (fg) 76 else 242)
+                dst.set(px - half, py - half, px + half, py + half)
+                val bmp = if (fg) {
+                    if (eKind[i] == 0) bkA else bkV
+                } else {
+                    if (eKind[i] == 0) emA else emG
+                }
+                c.drawBitmap(bmp, null, dst, spriteP)
+            }
+        }
+    }
+
+    // Minimalist carved jack-o'-lantern vector icon (EVEN_ODD cutouts, precomputed in onSizeChanged, 0 alloc onDraw, API 26+)
+    private fun pumpkinIcon(tint: Int = 0xFFFB923C.toInt()): View = object : View(this@MainActivity) {
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = tint
+            style = Paint.Style.FILL
+        }
+        private val path = Path().apply { fillType = Path.FillType.EVEN_ODD }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            path.reset()
+            val wf = w.toFloat()
+            val hf = h.toFloat()
+            val cx = wf * 0.5f
+            val cy = hf * 0.58f
+            val rx = wf * 0.44f
+            val ry = hf * 0.36f
+            // Smooth pumpkin body
+            path.addOval(RectF(cx - rx, cy - ry, cx + rx, cy + ry), Path.Direction.CW)
+            // Tiny curved stem
+            path.moveTo(cx - wf * 0.06f, cy - ry + hf * 0.03f)
+            path.quadTo(cx - wf * 0.04f, hf * 0.08f, cx + wf * 0.10f, hf * 0.09f)
+            path.lineTo(cx + wf * 0.13f, hf * 0.16f)
+            path.quadTo(cx + wf * 0.05f, hf * 0.17f, cx + wf * 0.06f, cy - ry + hf * 0.03f)
+            path.close()
+            // Carved triangular eyes (cut out via EVEN_ODD)
+            val ey = cy - ry * 0.18f
+            val es = rx * 0.26f
+            for (side in intArrayOf(-1, 1)) {
+                val ex = cx + side * rx * 0.36f
+                path.moveTo(ex, ey - es * 0.85f)
+                path.lineTo(ex + es * 0.75f, ey + es * 0.55f)
+                path.lineTo(ex - es * 0.75f, ey + es * 0.55f)
+                path.close()
+            }
+            // Carved grin (cut out via EVEN_ODD)
+            val my = cy + ry * 0.32f
+            path.moveTo(cx - rx * 0.50f, my - ry * 0.06f)
+            path.lineTo(cx - rx * 0.22f, my + ry * 0.14f)
+            path.lineTo(cx, my - ry * 0.02f)
+            path.lineTo(cx + rx * 0.22f, my + ry * 0.14f)
+            path.lineTo(cx + rx * 0.50f, my - ry * 0.06f)
+            path.lineTo(cx + rx * 0.30f, my + ry * 0.34f)
+            path.lineTo(cx, my + ry * 0.22f)
+            path.lineTo(cx - rx * 0.30f, my + ry * 0.34f)
+            path.close()
+        }
+
+        override fun onDraw(c: Canvas) = c.drawPath(path, p)
+    }
+
     private fun isWinterSeason(): Boolean {
         val c = Calendar.getInstance()
         val m = c.get(Calendar.MONTH)
@@ -2467,10 +3633,19 @@ class MainActivity : Activity() {
         return (m == Calendar.DECEMBER && d == 31) || (m == Calendar.JANUARY && d == 1)
     }
 
-    // Active seasonal theme: 0 = Default, 1 = Winter, 2 = New Year (extensible for future holiday themes)
+    private fun isHalloweenSeason(): Boolean {
+        val c = Calendar.getInstance()
+        val m = c.get(Calendar.MONTH)
+        val d = c.get(Calendar.DAY_OF_MONTH)
+        return (m == Calendar.OCTOBER && d >= 25) || (m == Calendar.NOVEMBER && d == 1)
+    }
+
+    // Active seasonal theme: 0 = Default, 1 = Winter, 2 = New Year, 3 = Halloween
     private fun activeTheme(): Int {
+        if (hwMode == 1) return 3
         if (nyMode == 1) return 2
         if (winterMode == 1) return 1
+        if (hwMode == 0 && isHalloweenSeason()) return 3
         if (nyMode == 0 && isNewYearSeason()) return 2
         if (winterMode == 0 && isWinterSeason()) return 1
         return 0
@@ -2478,75 +3653,90 @@ class MainActivity : Activity() {
 
     private fun isWinter(): Boolean = activeTheme() == 1
     private fun isNewYear(): Boolean = activeTheme() == 2
+    private fun isHalloween(): Boolean = activeTheme() == 3
 
     private fun wCard(): Int = when (activeTheme()) {
         1 -> 0xFF111622.toInt()
         2 -> 0xFF14111A.toInt()
+        3 -> 0xFF131018.toInt()
         else -> CARD
     }
     private fun wFolder(): Int = when (activeTheme()) {
         1 -> 0xFF161D2C.toInt()
         2 -> 0xFF1C1724.toInt()
+        3 -> 0xFF1B1523.toInt()
         else -> 0xFF1A1A1E.toInt()
     }
     private fun wTxCard(): Int = when (activeTheme()) {
         1 -> 0xFF101520.toInt()
         2 -> 0xFF120F17.toInt()
+        3 -> 0xFF110E16.toInt()
         else -> CARD
     }
     private fun wNavBg(): Int = when (activeTheme()) {
         1 -> 0xFF0A0F1A.toInt()
         2 -> 0xFF0C0A11.toInt()
+        3 -> 0xFF0C0910.toInt()
         else -> BG
     }
     private fun wGhost(): Int = when (activeTheme()) {
         1 -> 0xFF2B3B50.toInt()
         2 -> 0xFF3E3548.toInt()
+        3 -> 0xFF3E304C.toInt()
         else -> GHOST
     }
     private fun wKey(): Int = when (activeTheme()) {
         1 -> 0xFF1A2130.toInt()
         2 -> 0xFF211C2A.toInt()
+        3 -> 0xFF211A2B.toInt()
         else -> KEY
     }
     private fun wPillSel(): Int = when (activeTheme()) {
         1 -> 0xFF23324D.toInt()
         2 -> 0xFF2B2238.toInt()
+        3 -> 0xFF2E223D.toInt()
         else -> KEY
     }
     private fun wPillDim(): Int = when (activeTheme()) {
         1 -> 0xFF131D30.toInt()
         2 -> 0xFF1B1624.toInt()
+        3 -> 0xFF1A1423.toInt()
         else -> KEY
     }
     private fun wBadgeBg(): Int = when (activeTheme()) {
         1 -> 0xFF1F2D45.toInt()
         2 -> 0xFF282034.toInt()
+        3 -> 0xFF281E36.toInt()
         else -> KEY
     }
     private fun wDarkFill(): Int = when (activeTheme()) {
         1 -> 0xFF0E1626.toInt()
         2 -> 0xFF110E17.toInt()
+        3 -> 0xFF100C16.toInt()
         else -> BG
     }
     private fun wDashedFill(): Int = when (activeTheme()) {
         1 -> 0x660B0E15
         2 -> 0x660D0B12
+        3 -> 0x660C0910
         else -> BG
     }
     private fun wScrim(): Int = when (activeTheme()) {
         1 -> 0xDE070B14.toInt()
         2 -> 0xDE0A0810.toInt()
+        3 -> 0xDE09060E.toInt()
         else -> 0xE6070708.toInt()
     }
 
     private var winterSky: WinterSkyDrawable? = null
     private var nySky: NewYearSkyDrawable? = null
+    private var hwSky: HalloweenSkyDrawable? = null
 
     private fun updateWinterChrome() {
         val th = activeTheme()
         val win = th == 1
         val ny = th == 2
+        val hw = th == 3
         frame?.let { f ->
             when (th) {
                 1 -> {
@@ -2569,6 +3759,22 @@ class MainActivity : Activity() {
                         nyFront = nf
                     }
                 }
+                3 -> {
+                    val sky = hwSky ?: HalloweenSkyDrawable().also { hwSky = it }
+                    if (f.background !== sky) f.background = sky
+                    // Lazily attach Halloween FX layers only when first activated (0 view/RAM cost when off)
+                    if (hwBack == null) {
+                        val hb = HalloweenFxView(false)
+                        f.addView(hb, 1, FrameLayout.LayoutParams(MATCH, MATCH))
+                        hwBack = hb
+                    }
+                    if (hwFront == null) {
+                        val hf = HalloweenFxView(true)
+                        val idx = successFx?.let { f.indexOfChild(it) } ?: f.childCount
+                        f.addView(hf, idx.coerceAtLeast(0), FrameLayout.LayoutParams(MATCH, MATCH))
+                        hwFront = hf
+                    }
+                }
                 else -> f.setBackgroundColor(BG)
             }
         }
@@ -2577,23 +3783,24 @@ class MainActivity : Activity() {
             window.statusBarColor = when (th) {
                 1 -> 0xFF0B1629.toInt()
                 2 -> 0xFF171128.toInt()
+                3 -> 0xFF150A22.toInt()
                 else -> BG
             }
             @Suppress("DEPRECATION")
             window.navigationBarColor = wNavBg()
         }
         val sy = (sv?.scrollY ?: 0).toFloat()
-        if (win) {
-            snowBack?.scrollShift = sy
-            snowFront?.scrollShift = sy
-        } else if (ny) {
-            nyBack?.scrollShift = sy
-            nyFront?.scrollShift = sy
+        when (th) {
+            1 -> { snowBack?.scrollShift = sy; snowFront?.scrollShift = sy }
+            2 -> { nyBack?.scrollShift = sy; nyFront?.scrollShift = sy }
+            3 -> { hwBack?.scrollShift = sy; hwFront?.scrollShift = sy }
         }
         snowBack?.setActive(win)
         snowFront?.setActive(win)
         nyBack?.setActive(ny)
         nyFront?.setActive(ny)
+        hwBack?.setActive(hw)
+        hwFront?.setActive(hw)
         fabBg?.setStroke(dp(4), wNavBg())
     }
 
@@ -2602,6 +3809,7 @@ class MainActivity : Activity() {
     ): Drawable = when (activeTheme()) {
         1 -> LayerDrawable(arrayOf(base, WinterOverlayDrawable(dp(18).toFloat(), false, frostAlpha, drawRim)))
         2 -> LayerDrawable(arrayOf(base, NewYearOverlayDrawable(dp(18).toFloat(), false, frostAlpha, drawRim)))
+        3 -> LayerDrawable(arrayOf(base, HalloweenOverlayDrawable(dp(18).toFloat(), false, frostAlpha, drawRim)))
         else -> base
     }
 
@@ -2614,6 +3822,7 @@ class MainActivity : Activity() {
         return when (activeTheme()) {
             1 -> LayerDrawable(arrayOf(base, WinterOverlayDrawable(rad, topOnly = true, frostAlpha = 0.84f, drawRim = true)))
             2 -> LayerDrawable(arrayOf(base, NewYearOverlayDrawable(rad, topOnly = true, glintAlpha = 0.84f, drawRim = true)))
+            3 -> LayerDrawable(arrayOf(base, HalloweenOverlayDrawable(rad, topOnly = true, webAlpha = 0.84f, drawRim = true)))
             else -> base
         }
     }
@@ -2697,6 +3906,7 @@ class MainActivity : Activity() {
                 when (th) {
                     1 -> intArrayOf(0xF2182132.toInt(), 0xF20D121C.toInt())
                     2 -> intArrayOf(0xF2201A29.toInt(), 0xF2120E18.toInt())
+                    3 -> intArrayOf(0xF21E1529.toInt(), 0xF2100C16.toInt())
                     else -> intArrayOf(0xF21B1C22.toInt(), 0xF20F1014.toInt())
                 },
                 null,
@@ -2705,8 +3915,11 @@ class MainActivity : Activity() {
             diskRimP.strokeWidth = 1.0f * d
             diskRimP.shader = LinearGradient(
                 cx, cy - diskR, cx, cy + diskR,
-                if (th == 2) intArrayOf(0x4AFDE68A, 0x16B88B4A, 0x2AF5D08A)
-                else intArrayOf(0x40FFFFFF, 0x10FFFFFF, 0x22FFFFFF),
+                when (th) {
+                    2 -> intArrayOf(0x4AFDE68A, 0x16B88B4A, 0x2AF5D08A)
+                    3 -> intArrayOf(0x4AFB923C, 0x1C9333EA, 0x2AC084FC)
+                    else -> intArrayOf(0x40FFFFFF, 0x10FFFFFF, 0x22FFFFFF)
+                },
                 floatArrayOf(0f, 0.5f, 1f),
                 Shader.TileMode.CLAMP
             )
@@ -2991,6 +4204,8 @@ class MainActivity : Activity() {
     private var snowHeavy = false  // Heavy snowfall mode ("Sağanak kar") for Winter theme
     private var nyMode = 0         // 0 = Auto (Dec 31 - Jan 1), 1 = On, 2 = Off
     private var nyBurst = false    // Fireworks show mode ("Havai fişek gösterisi") for New Year theme
+    private var hwMode = 0         // 0 = Auto (Oct 25 - Nov 1), 1 = On, 2 = Off
+    private var hwSpooky = false   // Haunted night mode ("Perili gece") for Halloween theme
     private var cfgCorrupt = false // true when stored cfg couldn't be parsed: blocks all disk overwrites until restored/reset
     private var cfgRecovered = false // true once on startup if cfg was auto-repaired from cfg_bak
 
@@ -3242,6 +4457,10 @@ class MainActivity : Activity() {
         "Auto Dec 31 – Jan 1" to "31 Ara – 1 Oca arası otomatik",
         "Fireworks show" to "Havai fişek gösterisi",
         "More frequent fireworks & confetti" to "Daha yoğun havai fişek ve konfeti",
+        "Halloween theme" to "Cadılar Bayramı teması",
+        "Auto Oct 25 – Nov 1" to "25 Eki – 1 Kas arası otomatik",
+        "Haunted night" to "Perili gece",
+        "More bats, denser mist & embers" to "Daha fazla yarasa, yoğun sis ve kıvılcım",
         "Auto" to "Oto",
         "On" to "Açık",
         "Off" to "Kapalı",
@@ -3292,6 +4511,8 @@ class MainActivity : Activity() {
     private var snowFront: WinterSnowView? = null
     private var nyBack: NewYearFxView? = null
     private var nyFront: NewYearFxView? = null
+    private var hwBack: HalloweenFxView? = null
+    private var hwFront: HalloweenFxView? = null
     private var successFx: SuccessCheckView? = null
     private var pendingQuit = false
     private var sheet: View? = null
@@ -3367,6 +4588,8 @@ class MainActivity : Activity() {
         snowFront?.setActive(false)
         nyBack?.setActive(false)
         nyFront?.setActive(false)
+        hwBack?.setActive(false)
+        hwFront?.setActive(false)
         successFx?.stop()
         for (a in jig.values) a.pause()
     }
@@ -3642,7 +4865,9 @@ class MainActivity : Activity() {
             migrated,
             o.optBoolean("sh", false),
             o.optInt("nym", 0).coerceIn(0, 2),
-            o.optBoolean("nyb", false)
+            o.optBoolean("nyb", false),
+            o.optInt("hwm", 0).coerceIn(0, 2),
+            o.optBoolean("hws", false)
         )
     }
 
@@ -3658,6 +4883,8 @@ class MainActivity : Activity() {
         snowHeavy = c.snowHeavy
         nyMode = c.nyMode
         nyBurst = c.nyBurst
+        hwMode = c.hwMode
+        hwSpooky = c.hwSpooky
         cats.clear(); cats.addAll(c.cats)
         invalidateAccs()
         invalidateCats()
@@ -3682,6 +4909,7 @@ class MainActivity : Activity() {
         return JSONObject().put("accs", a).put("tpls", t).put("active", active)
             .put("nid", nid).put("ac", autoClose).put("vib", vibrate).put("lang", lang)
             .put("wm", winterMode).put("sh", snowHeavy).put("nym", nyMode).put("nyb", nyBurst)
+            .put("hwm", hwMode).put("hws", hwSpooky)
             .put("cv", 1).put("cats", catsJson())
     }
 
@@ -4583,6 +5811,7 @@ class MainActivity : Activity() {
         when (activeTheme()) {
             1 -> SmoothDrawable(0xFF1C222F.toInt(), 0xFF11151E.toInt(), dp(18).toFloat())
             2 -> SmoothDrawable(0xFF221C2B.toInt(), 0xFF131019.toInt(), dp(18).toFloat())
+            3 -> SmoothDrawable(0xFF211A2B.toInt(), 0xFF120E17.toInt(), dp(18).toFloat())
             else -> SmoothDrawable(0xFF1B1B1E.toInt(), 0xFF111113.toInt(), dp(18).toFloat())
         },
         box(WHITE)
@@ -5060,6 +6289,10 @@ class MainActivity : Activity() {
                         nyBack?.scrollShift = sy
                         nyFront?.scrollShift = sy
                     }
+                    3 -> {
+                        hwBack?.scrollShift = sy
+                        hwFront?.scrollShift = sy
+                    }
                 }
             }
         }
@@ -5096,6 +6329,7 @@ class MainActivity : Activity() {
                     applyPageBottomInset()
                     winterSky?.invalidateSelf()
                     nySky?.invalidateSelf()
+                    hwSky?.invalidateSelf()
                 }
                 if (sysChanged || imeChanged) {
                     applySheetInsets()
@@ -5184,6 +6418,7 @@ class MainActivity : Activity() {
         when (th) {
             1 -> wrap.addView(NavSnowDriftView(), lp(MATCH, dp(11)))
             2 -> wrap.addView(NavNewYearTrimView(), lp(MATCH, dp(5)))
+            3 -> wrap.addView(NavHalloweenMistView(), lp(MATCH, dp(8)))
             else -> wrap.addView(View(this).apply { setBackgroundColor(BORDER) }, lp(MATCH, dp(1)))
         }
         val bar = LinearLayout(this).apply {
@@ -5200,6 +6435,12 @@ class MainActivity : Activity() {
                     arrayOf(
                         GradientDrawable().apply { setColor(wNavBg()) },
                         NewYearOverlayDrawable(0f, topOnly = false, glintAlpha = 0.46f, drawRim = false)
+                    )
+                )
+                3 -> background = LayerDrawable(
+                    arrayOf(
+                        GradientDrawable().apply { setColor(wNavBg()) },
+                        HalloweenOverlayDrawable(0f, topOnly = false, webAlpha = 0.44f, drawRim = false)
                     )
                 )
                 else -> setBackgroundColor(BG)
@@ -5357,13 +6598,17 @@ class MainActivity : Activity() {
             setPadding(0, dp(8), 0, dp(8))
         }
         val th = activeTheme()
-        if (th == 1 || th == 2) {
+        if (th != 0) {
             val lr = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
             lr.addView(tv("Total Balance", 15f, SUB))
-            val ico = if (th == 1) snowflakeIcon(0xCCBEE0FF.toInt()) else sparkleIcon(0xDCFDE68A.toInt())
+            val ico = when (th) {
+                1 -> snowflakeIcon(0xCCBEE0FF.toInt())
+                2 -> sparkleIcon(0xDCFDE68A.toInt())
+                else -> pumpkinIcon(0xE8FB923C.toInt())
+            }
             lr.addView(ico, lp(dp(13), dp(13)).apply { setMargins(dp(6), dp(1), 0, 0) })
             col.addView(lr)
         } else {
@@ -6866,13 +8111,17 @@ class MainActivity : Activity() {
             setPadding(0, dp(8), 0, dp(8))
         }
         val th = activeTheme()
-        if (th == 1 || th == 2) {
+        if (th != 0) {
             val lr = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
             lr.addView(tv("Wallet Fast", 15f, SUB))
-            val ico = if (th == 1) snowflakeIcon(0xCCBEE0FF.toInt()) else sparkleIcon(0xDCFDE68A.toInt())
+            val ico = when (th) {
+                1 -> snowflakeIcon(0xCCBEE0FF.toInt())
+                2 -> sparkleIcon(0xDCFDE68A.toInt())
+                else -> pumpkinIcon(0xE8FB923C.toInt())
+            }
             lr.addView(ico, lp(dp(13), dp(13)).apply { setMargins(dp(6), dp(1), 0, 0) })
             col.addView(lr)
         } else {
@@ -6948,7 +8197,7 @@ class MainActivity : Activity() {
         langRow.addView(langSeg)
         root.addView(langRow, lp(MATCH, WRAP).apply { setMargins(0, dp(8), 0, 0) })
 
-        // Themes sub-page (Winter, New Year & future themes)
+        // Themes sub-page (Winter, New Year, Halloween & future themes)
         val themeSub = when (activeTheme()) {
             1 -> {
                 val base = s("Winter theme")
@@ -6957,6 +8206,10 @@ class MainActivity : Activity() {
             2 -> {
                 val base = s("New Year theme")
                 if (nyBurst) "$base · ${s("Fireworks show")}" else base
+            }
+            3 -> {
+                val base = s("Halloween theme")
+                if (hwSpooky) "$base · ${s("Haunted night")}" else base
             }
             else -> s("Default")
         }
@@ -7141,7 +8394,10 @@ class MainActivity : Activity() {
             }
             if (winterMode != newMode) {
                 winterMode = newMode
-                if (newMode == 1 && nyMode == 1) nyMode = 0
+                if (newMode == 1) {
+                    if (nyMode == 1) nyMode = 0
+                    if (hwMode == 1) hwMode = 0
+                }
                 saveCfg()
                 updateWinterChrome()
                 shownKey = -1
@@ -7220,7 +8476,10 @@ class MainActivity : Activity() {
             }
             if (nyMode != newMode) {
                 nyMode = newMode
-                if (newMode == 1 && winterMode == 1) winterMode = 0
+                if (newMode == 1) {
+                    if (winterMode == 1) winterMode = 0
+                    if (hwMode == 1) hwMode = 0
+                }
                 saveCfg()
                 updateWinterChrome()
                 shownKey = -1
@@ -7257,6 +8516,86 @@ class MainActivity : Activity() {
         nyCard.addView(burstRow, lp(MATCH, WRAP))
 
         root.addView(nyCard, lp(MATCH, WRAP).apply { setMargins(0, dp(12), 0, 0) })
+
+        // Halloween theme grouped card: 3-stop sliding switch + Haunted night toggle
+        val hwCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = withWinterOverlay(box(wCard(), BORDER), frostAlpha = 0.42f, drawRim = true)
+        }
+
+        val hwRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(12), dp(14))
+        }
+        val hwCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val hwTitle = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        hwTitle.addView(pumpkinIcon(if (isHalloween()) 0xFFFB923C.toInt() else SUB), lp(dp(15), dp(15)).apply { setMargins(0, 0, dp(6), 0) })
+        hwTitle.addView(tv("Halloween theme", 15f, TEXT, true))
+        hwCol.addView(hwTitle)
+        hwCol.addView(tv("Auto Oct 25 – Nov 1", 11.5f, SUB).apply { setPadding(0, dp(2), dp(8), 0) })
+        hwRow.addView(hwCol, lp(0, WRAP, 1f))
+
+        val hwInitSlot = when (hwMode) {
+            1 -> 0
+            0 -> 1
+            else -> 2
+        }
+        val hwSlider = triSwitchCtl(
+            labels = arrayOf("On", "Auto", "Off"),
+            initialSlot = hwInitSlot,
+            slotColors = intArrayOf(0xFFF97316.toInt(), ACCENT, 0xFF343844.toInt())
+        ) { slot ->
+            val newMode = when (slot) {
+                0 -> 1
+                1 -> 0
+                else -> 2
+            }
+            if (hwMode != newMode) {
+                hwMode = newMode
+                if (newMode == 1) {
+                    if (winterMode == 1) winterMode = 0
+                    if (nyMode == 1) nyMode = 0
+                }
+                saveCfg()
+                updateWinterChrome()
+                shownKey = -1
+                render()
+            }
+        }
+        hwRow.addView(hwSlider, lp(dp(156), dp(34)))
+        hwCard.addView(hwRow, lp(MATCH, WRAP))
+
+        hwCard.addView(
+            View(this).apply { setBackgroundColor(0x18FFFFFF) },
+            lp(MATCH, dp(1)).apply { setMargins(dp(16), 0, dp(16), 0) }
+        )
+
+        val spookyRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            alpha = if (isHalloween()) 1f else 0.55f
+        }
+        val spookyCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        spookyCol.addView(tv("Haunted night", 14.5f, TEXT))
+        spookyCol.addView(tv("More bats, denser mist & embers", 11.5f, SUB).apply { setPadding(0, dp(2), dp(8), 0) })
+        spookyRow.addView(spookyCol, lp(0, WRAP, 1f))
+        spookyRow.addView(
+            toggle(hwSpooky) { on ->
+                hwSpooky = on
+                saveCfg()
+                hwBack?.invalidate()
+                hwFront?.invalidate()
+            },
+            lp(dp(50), dp(28))
+        )
+        hwCard.addView(spookyRow, lp(MATCH, WRAP))
+
+        root.addView(hwCard, lp(MATCH, WRAP).apply { setMargins(0, dp(12), 0, 0) })
         return root
     }
 
