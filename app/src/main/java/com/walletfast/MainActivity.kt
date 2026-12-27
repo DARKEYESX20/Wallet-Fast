@@ -112,7 +112,8 @@ class MainActivity : Activity() {
         val cats: List<Cat>, val winterMode: Int = 0, val migrated: Boolean = false,
         val snowHeavy: Boolean = false, val nyMode: Int = 0, val nyBurst: Boolean = false,
         val hwMode: Int = 0, val hwSpooky: Boolean = false,
-        val valMode: Int = 0, val valPetals: Boolean = false
+        val valMode: Int = 0, val valPetals: Boolean = false,
+        val sakMode: Int = 0, val sakStorm: Boolean = false
     )
 
     // a parsed backup file, checked and ready to be applied
@@ -4673,6 +4674,1586 @@ class MainActivity : Activity() {
         override fun onDraw(c: Canvas) = c.drawPath(path, p)
     }
 
+    // ---------- Sakura 2.0 theme engine ("Living Yozakura Cherry Grove": 3-Part Articulated Swaying Tree Canopy, Live Bar-Landing & Gust-Takeoff Petals, Breathing Wind Streams — 0 alloc onDraw, API 26+) ----------
+
+    // Pre-baked 3-piece articulated Yozakura Cherry Tree Canopy (fine realistic dark cherry wood, small moody night-lit blossom bouquets, zero glare, 100% clear of Total Balance! 0 alloc onDraw)
+    private object SakuraCanopyAtlas {
+        private var cachedD = -1f
+        var scaleS = 1.5f
+        var rightMain: Bitmap? = null    // Primary gnarled arching cherry bough + forked twigs + delicate blossom bouquets
+        var rightDroop: Bitmap? = null   // Slender weeping shidare-zakura branch cascading along right edge (delayed spring sway)
+        var rightTip: Bitmap? = null     // Airy slender outer twig high in upper sky (flutters sensitively in gusts)
+
+        var mainPx = 0f; var mainPy = 0f
+        var droopPx = 0f; var droopPy = 0f
+        var tipPx = 0f; var tipPy = 0f
+
+        private fun drawBlossom(
+            c: Canvas, cx: Float, cy: Float, r: Float, rotDeg: Float,
+            outerCol: Int, innerCol: Int, stamenCol: Int = 0xB8E6C687.toInt()
+        ) {
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            val petal = Path().apply {
+                moveTo(0f, 0f)
+                cubicTo(-r * 0.46f, -r * 0.24f, -r * 0.50f, -r * 0.80f, -r * 0.14f, -r * 0.99f)
+                lineTo(0f, -r * 0.77f)
+                lineTo(r * 0.14f, -r * 0.99f)
+                cubicTo(r * 0.50f, -r * 0.80f, r * 0.46f, -r * 0.24f, 0f, 0f)
+                close()
+            }
+            c.save()
+            c.translate(cx, cy)
+            c.rotate(rotDeg)
+            p.shader = RadialGradient(0f, 0f, r, intArrayOf(innerCol, outerCol), floatArrayOf(0.22f, 1f), Shader.TileMode.CLAMP)
+            for (i in 0 until 5) {
+                c.drawPath(petal, p)
+                c.rotate(72f)
+            }
+            p.shader = null
+            p.color = stamenCol
+            c.drawCircle(0f, 0f, r * 0.16f, p)
+            c.restore()
+        }
+
+        // Subtle dark-twilight foliage shadow cloud (gives lush depth without brightening OLED darks)
+        private fun drawShadowPuff(c: Canvas, cx: Float, cy: Float, r: Float, col: Int) {
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.shader = RadialGradient(
+                cx, cy, r,
+                intArrayOf(col, (col and 0x00FFFFFF) or (((col ushr 24) / 2) shl 24), col and 0x00FFFFFF),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(cx, cy, r, p)
+        }
+
+        // Draws a realistic tiny cluster (2-3 small blossoms + bud) clinging organically to a twig
+        private fun drawCluster(c: Canvas, cx: Float, cy: Float, s: Float, seed: Int, lit: Boolean) {
+            val r1 = (5.0f + (seed % 3) * 0.75f) * s
+            val r2 = (3.8f + ((seed + 1) % 3) * 0.65f) * s
+            val r3 = (3.3f + ((seed + 2) % 2) * 0.60f) * s
+            val ang = (seed * 37 % 360).toFloat()
+            val dx = ((seed % 5) - 2) * 2.1f * s
+            val dy = (((seed * 3) % 5) - 2) * 1.7f * s
+
+            // Deep shadow blossom behind for 3D botanical layering
+            drawBlossom(c, cx - dx * 0.9f, cy + dy * 0.8f, r2, ang + 48f, 0xB85E1D40.toInt(), 0xCC8A305C.toInt(), 0x70D4A86A)
+            // Mid moonlit blossom
+            val midOut = if (lit) 0xCCBA4E7D.toInt() else 0xC4943260.toInt()
+            val midIn = if (lit) 0xDCE6A4BE.toInt() else 0xD2C86A94.toInt()
+            drawBlossom(c, cx + dx * 0.6f, cy - dy * 0.5f, r1, ang, midOut, midIn)
+            // Tiny companion blossom
+            drawBlossom(
+                c, cx + dy * 1.3f, cy + dx * 0.9f, r3, ang - 28f,
+                if (lit) 0xC4C9608E.toInt() else 0xBA9E3A68.toInt(),
+                if (lit) 0xD4F0BDD0.toInt() else 0xC8D884A8.toInt()
+            )
+        }
+
+        private fun drawBud(c: Canvas, x: Float, y: Float, r: Float, rotDeg: Float) {
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            c.save()
+            c.translate(x, y)
+            c.rotate(rotDeg)
+            p.color = 0xCCAD3F70.toInt()
+            c.drawOval(RectF(-r * 0.52f, -r * 1.12f, r * 0.52f, r * 0.42f), p)
+            p.color = 0xD4E8AAC2.toInt()
+            c.drawOval(RectF(-r * 0.26f, -r * 0.92f, r * 0.24f, r * 0.10f), p)
+            p.color = 0xD829162B.toInt()
+            c.drawOval(RectF(-r * 0.40f, r * 0.16f, r * 0.40f, r * 0.66f), p)
+            c.restore()
+        }
+
+        // Draws a tapered, gnarled nocturnal cherry-wood branch with subtle moonlight top rim
+        private fun drawTaperedBranch(
+            c: Canvas, pts: FloatArray, rStart: Float, rEnd: Float, s: Float
+        ) {
+            val segs = 24
+            if (pts.size < 8) return
+            val x0 = pts[0]; val y0 = pts[1]
+            val x1 = pts[2]; val y1 = pts[3]
+            val x2 = pts[4]; val y2 = pts[5]
+            val x3 = pts[6]; val y3 = pts[7]
+            val lx = FloatArray(segs + 1)
+            val ly = FloatArray(segs + 1)
+            val rx = FloatArray(segs + 1)
+            val ry = FloatArray(segs + 1)
+
+            for (i in 0..segs) {
+                val t = i.toFloat() / segs.toFloat()
+                val it = 1f - t
+                val bx = it * it * it * x0 + 3f * it * it * t * x1 + 3f * it * t * t * x2 + t * t * t * x3
+                val by = it * it * it * y0 + 3f * it * it * t * y1 + 3f * it * t * t * y2 + t * t * t * y3
+                val tx = 3f * it * it * (x1 - x0) + 6f * it * t * (x2 - x1) + 3f * t * t * (x3 - x2)
+                val ty = 3f * it * it * (y1 - y0) + 6f * it * t * (y2 - y1) + 3f * t * t * (y3 - y2)
+                val len = Math.sqrt((tx * tx + ty * ty).toDouble()).toFloat().coerceAtLeast(0.001f)
+                val nx = -ty / len
+                val ny = tx / len
+                val gnarl = 1f + 0.12f * Math.sin(t * 15.0).toFloat()
+                val rad = (rStart + (rEnd - rStart) * t) * gnarl
+                lx[i] = bx + nx * rad; ly[i] = by + ny * rad
+                rx[i] = bx - nx * rad; ry[i] = by - ny * rad
+            }
+
+            val body = Path().apply {
+                moveTo(lx[0], ly[0])
+                for (i in 1..segs) lineTo(lx[i], ly[i])
+                for (i in segs downTo 0) lineTo(rx[i], ry[i])
+                close()
+            }
+            val barkP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                shader = LinearGradient(
+                    x0, y0 - rStart, x3, y3 + rStart * 2f,
+                    intArrayOf(0xF62A1B2E.toInt(), 0xF51D1222.toInt(), 0xEE130B18.toInt()),
+                    floatArrayOf(0f, 0.50f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            c.drawPath(body, barkP)
+
+            val topX = if (ly[0] < ry[0]) lx else rx
+            val topY = if (ly[0] < ry[0]) ly else ry
+            val rim = Path().apply {
+                moveTo(topX[0], topY[0])
+                for (i in 1..segs) lineTo(topX[i], topY[i])
+            }
+            val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeWidth = Math.max(0.75f, 0.72f * s)
+                shader = LinearGradient(
+                    x0, y0, x3, y3,
+                    intArrayOf(0x40E2D4F0, 0x2CF5B8D0, 0x10E2D4F0),
+                    floatArrayOf(0f, 0.55f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            c.drawPath(rim, rimP)
+        }
+
+        fun ensure(d: Float) {
+            if (cachedD == d && rightMain != null && rightMain?.isRecycled == false) return
+            cachedD = d
+            rightMain?.recycle(); rightDroop?.recycle(); rightTip?.recycle()
+
+            // Crisp, compact atlas (~120 KB total across all 3 articulated pieces -> ultra-low RAM & fast GPU fill)
+            val s = (d * 0.78f).coerceIn(1.2f, 2.35f)
+            scaleS = s
+
+            // 1. PRIMARY RIGHT ARCHING CHERRY BOUGH (188 x 114 logical units — stays strictly in right 46% of screen!)
+            run {
+                val w = Math.round(188f * s)
+                val h = Math.round(114f * s)
+                val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val c = Canvas(b)
+                mainPx = 182f * s
+                mainPy = 24f * s
+
+                // Subtle dark-rose depth canopy puffs behind wood (adds volume without glare)
+                drawShadowPuff(c, 152f * s, 26f * s, 28f * s, 0x4C5E183A)
+                drawShadowPuff(c, 114f * s, 32f * s, 24f * s, 0x446E1D45)
+                drawShadowPuff(c, 74f * s, 40f * s, 20f * s, 0x3C7D224E)
+                drawShadowPuff(c, 146f * s, 56f * s, 22f * s, 0x405E183A)
+
+                // Sculpted gnarled primary cherry bough sweeping naturally from top-right edge
+                drawTaperedBranch(
+                    c,
+                    floatArrayOf(188f * s, 20f * s, 144f * s, 18f * s, 100f * s, 36f * s, 48f * s, 42f * s),
+                    6.8f * s, 1.9f * s, s
+                )
+                // Upper slender arching twig
+                drawTaperedBranch(
+                    c,
+                    floatArrayOf(140f * s, 23f * s, 120f * s, 12f * s, 96f * s, 9f * s, 72f * s, 15f * s),
+                    2.6f * s, 0.85f * s, s
+                )
+                // Right-lower gnarled fork
+                drawTaperedBranch(
+                    c,
+                    floatArrayOf(164f * s, 24f * s, 154f * s, 42f * s, 144f * s, 58f * s, 130f * s, 68f * s),
+                    2.9f * s, 0.90f * s, s
+                )
+                // Fine inner shoot
+                drawTaperedBranch(
+                    c,
+                    floatArrayOf(102f * s, 34f * s, 92f * s, 48f * s, 80f * s, 58f * s, 68f * s, 64f * s),
+                    1.8f * s, 0.70f * s, s
+                )
+
+                // Delicate night-lit blossom bouquets (small 3.5..6.5dp flowers — realistic Japanese tree proportion!)
+                drawCluster(c, 166f * s, 17f * s, s, 1, lit = false)
+                drawCluster(c, 144f * s, 22f * s, s, 4, lit = true)
+                drawCluster(c, 118f * s, 15f * s, s, 7, lit = true)
+                drawCluster(c, 86f * s, 14f * s, s, 11, lit = false)
+                drawCluster(c, 152f * s, 46f * s, s, 14, lit = false)
+                drawCluster(c, 134f * s, 64f * s, s, 17, lit = true)
+                drawCluster(c, 108f * s, 36f * s, s, 21, lit = true)
+                drawCluster(c, 78f * s, 42f * s, s, 24, lit = true)
+                drawCluster(c, 74f * s, 60f * s, s, 29, lit = false)
+                drawCluster(c, 54f * s, 42f * s, s, 33, lit = true)
+                drawBud(c, 68f * s, 15f * s, 2.8f * s, -65f)
+                drawBud(c, 124f * s, 72f * s, 2.7f * s, 140f)
+                drawBud(c, 62f * s, 66f * s, 2.6f * s, -125f)
+                rightMain = b
+            }
+
+            // 2. SLENDER WEEPING SHIDARE-ZAKURA BRANCH (114 x 110 logical units — cascades along right side, clear of Total Balance!)
+            run {
+                val w = Math.round(114f * s)
+                val h = Math.round(110f * s)
+                val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val c = Canvas(b)
+                droopPx = 86f * s
+                droopPy = 12f * s
+
+                drawShadowPuff(c, 68f * s, 44f * s, 18f * s, 0x366E1D45)
+                drawShadowPuff(c, 46f * s, 72f * s, 16f * s, 0x307D224E)
+
+                // Slender weeping main stem + trailing side shoot
+                drawTaperedBranch(
+                    c,
+                    floatArrayOf(88f * s, 10f * s, 74f * s, 34f * s, 56f * s, 64f * s, 28f * s, 90f * s),
+                    2.5f * s, 0.72f * s, s
+                )
+                drawTaperedBranch(
+                    c,
+                    floatArrayOf(68f * s, 42f * s, 74f * s, 64f * s, 68f * s, 82f * s, 58f * s, 96f * s),
+                    1.45f * s, 0.60f * s, s
+                )
+
+                drawCluster(c, 78f * s, 26f * s, s, 3, lit = false)
+                drawCluster(c, 62f * s, 50f * s, s, 8, lit = true)
+                drawCluster(c, 44f * s, 72f * s, s, 13, lit = true)
+                drawCluster(c, 70f * s, 72f * s, s, 19, lit = false)
+                drawBlossom(c, 32f * s, 86f * s, 4.4f * s, -18f, 0xC4BA4E7D.toInt(), 0xD8E8A8C2.toInt())
+                drawBlossom(c, 60f * s, 91f * s, 4.0f * s, 26f, 0xB89E3A68.toInt(), 0xCCD888AA.toInt())
+                drawBud(c, 24f * s, 94f * s, 2.6f * s, -135f)
+                drawBud(c, 55f * s, 99f * s, 2.4f * s, 162f)
+                rightDroop = b
+            }
+
+            // 3. ULTRA-SLENDER AIRY OUTER TIP TWIG (86 x 58 logical units — stays strictly high above Total Balance!)
+            run {
+                val w = Math.round(86f * s)
+                val h = Math.round(58f * s)
+                val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val c = Canvas(b)
+                tipPx = 76f * s
+                tipPy = 24f * s
+
+                drawShadowPuff(c, 48f * s, 26f * s, 14f * s, 0x2C7D224E)
+
+                drawTaperedBranch(
+                    c,
+                    floatArrayOf(78f * s, 24f * s, 56f * s, 20f * s, 34f * s, 26f * s, 12f * s, 32f * s),
+                    1.9f * s, 0.65f * s, s
+                )
+                drawTaperedBranch(
+                    c,
+                    floatArrayOf(50f * s, 22f * s, 40f * s, 14f * s, 30f * s, 10f * s, 20f * s, 11f * s),
+                    1.2f * s, 0.55f * s, s
+                )
+
+                drawCluster(c, 60f * s, 22f * s, s, 5, lit = true)
+                drawCluster(c, 36f * s, 26f * s, s, 12, lit = false)
+                drawBlossom(c, 28f * s, 12f * s, 4.2f * s, -32f, 0xC0B84C7C.toInt(), 0xD4E6A6C0.toInt())
+                drawBlossom(c, 20f * s, 30f * s, 3.8f * s, 20f, 0xB8A6406E.toInt(), 0xCCDE96B4.toInt())
+                drawBud(c, 10f * s, 33f * s, 2.4f * s, -104f)
+                drawBud(c, 17f * s, 11f * s, 2.2f * s, -74f)
+                rightTip = b
+            }
+        }
+    }
+
+    // Pre-rounded soft moonlit sakura corner sheen for cards (pure atmospheric glass glow, ZERO frozen static flower stickers! DST_IN -> 0 clipPath)
+    private object SakuraSheenAtlas {
+        private var cachedD = -1f
+        private val byRad = HashMap<Int, Bitmap>()
+
+        fun corner(d: Float, radiusPx: Float): Bitmap {
+            if (cachedD != d) {
+                cachedD = d
+                byRad.clear()
+            }
+            val key = Math.round(radiusPx).coerceAtLeast(0)
+            byRad[key]?.let { if (!it.isRecycled) return it }
+
+            val w = (104f * d).toInt().coerceIn(96, 360)
+            val h = (48f * d).toInt().coerceIn(48, 176)
+            val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            val wf = w.toFloat()
+            val hf = h.toFloat()
+
+            // 1. Soft moonlit sakura-pink corner glow hugging the top-right curve
+            c.save()
+            c.scale(1.48f, 0.82f, wf * 0.92f, hf * 0.08f)
+            p.shader = RadialGradient(
+                wf * 0.92f, hf * 0.08f, wf * 0.64f,
+                intArrayOf(0x2CFBCFE8, 0x16F472B6, 0x066366F1, 0x00000000),
+                floatArrayOf(0f, 0.38f, 0.72f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(wf * 0.92f, hf * 0.08f, wf * 0.64f, p)
+            c.restore()
+
+            // 2. Whisper-subtle cool moonlight lavender halo along upper rim
+            c.save()
+            c.scale(1.30f, 0.68f, wf * 0.62f, hf * 0.02f)
+            p.shader = RadialGradient(
+                wf * 0.62f, hf * 0.02f, wf * 0.36f,
+                intArrayOf(0x16E0E7FF, 0x08818CF8, 0x00000000),
+                floatArrayOf(0f, 0.54f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(wf * 0.62f, hf * 0.02f, wf * 0.36f, p)
+            c.restore()
+
+            // 3. Delicate moonlight micro-shimmer dust (purely atmospheric glass reflection)
+            p.shader = null
+            val rnd = java.util.Random(20270401L)
+            for (i in 0 until 12) {
+                val u = rnd.nextFloat() * rnd.nextFloat()
+                val v = rnd.nextFloat() * rnd.nextFloat()
+                val px = wf - u * wf * 0.84f
+                val py = v * hf * 0.80f
+                val al = ((1f - (u + v) * 0.55f) * 130f).toInt().coerceIn(16, 135)
+                p.color = (al shl 24) or if (i % 2 == 0) 0xFFF5F7 else 0xFBCFE8
+                c.drawCircle(px, py, (0.45f + rnd.nextFloat() * 0.68f) * d, p)
+            }
+
+            if (key > 0) {
+                val r = Math.min(key.toFloat(), Math.min(wf * 0.9f, hf * 0.9f))
+                val mask = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val mc = Canvas(mask)
+                val mp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
+                mc.drawRoundRect(RectF(-r * 2f, 0f, wf, hf + r * 2f), r, r, mp)
+                val xfer = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                }
+                c.drawBitmap(mask, 0f, 0f, xfer)
+                mask.recycle()
+            }
+            byRad[key] = b
+            return b
+        }
+    }
+
+    // Pre-baked dreamy twilight indigo & sakura-blush mist veils deformed via Canvas.drawBitmapMesh() (2 GPU calls, 0 alloc)
+    private object SakuraMistAtlas {
+        var veilPink: Bitmap? = null
+        var veilIndigo: Bitmap? = null
+
+        private fun bakeVeil(topRgb: Int, midRgb: Int, botRgb: Int, seed: Long): Bitmap {
+            val w = 160
+            val h = 90
+            val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            val wf = w.toFloat()
+            val hf = h.toFloat()
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.shader = LinearGradient(
+                0f, 0f, 0f, hf,
+                intArrayOf(
+                    topRgb,
+                    (0x16 shl 24) or topRgb,
+                    (0x3E shl 24) or midRgb,
+                    (0x58 shl 24) or botRgb,
+                    (0x22 shl 24) or botRgb,
+                    botRgb
+                ),
+                floatArrayOf(0f, 0.18f, 0.50f, 0.78f, 0.92f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawRect(0f, 0f, wf, hf, p)
+
+            val rnd = java.util.Random(seed)
+            for (i in 0 until 20) {
+                val cx = (0.06f + rnd.nextFloat() * 0.88f) * wf
+                val cy = (0.28f + rnd.nextFloat() * 0.46f) * hf
+                val rx = 18f + rnd.nextFloat() * 34f
+                val ry = 12f + rnd.nextFloat() * 19f
+                val col = if (i % 3 == 0) midRgb else botRgb
+                val al = 0x14 + rnd.nextInt(0x22)
+                c.save()
+                c.scale(1f, ry / rx, cx, cy)
+                p.shader = RadialGradient(
+                    cx, cy, rx,
+                    intArrayOf((al shl 24) or col, ((al / 3) shl 24) or topRgb, col),
+                    floatArrayOf(0f, 0.56f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                c.drawCircle(cx, cy, rx, p)
+                c.restore()
+            }
+
+            val mask = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val mc = Canvas(mask)
+            val mp = Paint(Paint.ANTI_ALIAS_FLAG)
+            mp.shader = LinearGradient(
+                0f, 0f, wf, 0f,
+                intArrayOf(0x00FFFFFF, 0xCCFFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0xCCFFFFFF.toInt(), 0x00FFFFFF),
+                floatArrayOf(0f, 0.14f, 0.5f, 0.86f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            mc.drawRect(0f, 0f, wf, hf, mp)
+            val xfer = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+            }
+            c.drawBitmap(mask, 0f, 0f, xfer)
+            mask.recycle()
+            return b
+        }
+
+        fun ensure() {
+            if (veilPink != null) return
+            veilPink = bakeVeil(0x312E81, 0xF472B6, 0xFBCFE8, 20270328L)
+            veilIndigo = bakeVeil(0x1E1B4B, 0x6366F1, 0xF9A8D4, 28032027L)
+        }
+    }
+
+    // Pre-baked authentic notched Sakura petals (4 variants) + intact 5-petal mini blossom + pastel bokeh (<30 KB RAM, 0 alloc onDraw)
+    private object SakuraSpriteAtlas {
+        var petalPearl: Bitmap? = null
+        var petalSoft: Bitmap? = null
+        var petalDeep: Bitmap? = null
+        var petalTiny: Bitmap? = null
+        var blossomMini: Bitmap? = null
+        var sakuraBokeh: Bitmap? = null
+        var moonBokeh: Bitmap? = null
+
+        private fun bakeNotchedPetal(w: Int, h: Int, tipCol: Int, midCol: Int, baseCol: Int, hiCol: Int): Bitmap {
+            val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            val wf = w.toFloat()
+            val hf = h.toFloat()
+            val path = Path().apply {
+                // Iconic horizontal notched sakura-bira silhouette (tapered base on left -> wide soft lobes -> V-cleft notch on right)
+                moveTo(wf * 0.10f, hf * 0.52f)
+                cubicTo(wf * 0.28f, hf * 0.10f, wf * 0.72f, hf * 0.06f, wf * 0.90f, hf * 0.34f)
+                lineTo(wf * 0.77f, hf * 0.50f) // signature Sakura cleft notch
+                lineTo(wf * 0.90f, hf * 0.66f)
+                cubicTo(wf * 0.72f, hf * 0.94f, wf * 0.28f, hf * 0.90f, wf * 0.10f, hf * 0.52f)
+                close()
+            }
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.shader = LinearGradient(
+                wf * 0.10f, hf * 0.50f, wf * 0.92f, hf * 0.42f,
+                intArrayOf(baseCol, midCol, tipCol),
+                floatArrayOf(0f, 0.54f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawPath(path, p)
+
+            p.shader = null
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = Math.max(0.8f, wf * 0.042f)
+            p.strokeCap = Paint.Cap.ROUND
+            p.color = hiCol
+            val vein = Path().apply {
+                moveTo(wf * 0.24f, hf * 0.50f)
+                quadTo(wf * 0.52f, hf * 0.34f, wf * 0.76f, hf * 0.36f)
+            }
+            c.drawPath(vein, p)
+            return b
+        }
+
+        private fun bakeBokeh(coreCol: Int, midCol: Int, edgeCol: Int): Bitmap {
+            val s = 24
+            val b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            val cx = s * 0.5f
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.shader = RadialGradient(
+                cx, cx, cx,
+                intArrayOf(coreCol, midCol, edgeCol, edgeCol and 0x00FFFFFF),
+                floatArrayOf(0f, 0.44f, 0.78f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(cx, cx, cx, p)
+            return b
+        }
+
+        fun ensure() {
+            if (petalPearl != null) return
+            petalPearl = bakeNotchedPetal(26, 20, 0xFAFFFFFF.toInt(), 0xF2FFE4EC.toInt(), 0xE6F9A8D4.toInt(), 0x80FFFFFF.toInt())
+            petalSoft = bakeNotchedPetal(26, 20, 0xFAFFF0F5.toInt(), 0xF2FFB7C5.toInt(), 0xE6F472B6.toInt(), 0x72FFF5F7)
+            petalDeep = bakeNotchedPetal(26, 20, 0xFAFFE4EC.toInt(), 0xF0F472B6.toInt(), 0xE6DB2777.toInt(), 0x64FFF0F5)
+            petalTiny = bakeNotchedPetal(16, 13, 0xE8FFF5F7.toInt(), 0xDCFFB7C5.toInt(), 0xCCF472B6.toInt(), 0x48FFFFFF)
+
+            run {
+                val s = 28
+                val b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+                val c = Canvas(b)
+                val cx = s * 0.5f
+                val r = 11.8f
+                val p = Paint(Paint.ANTI_ALIAS_FLAG)
+                val petal = Path().apply {
+                    moveTo(0f, 0f)
+                    cubicTo(-r * 0.44f, -r * 0.24f, -r * 0.48f, -r * 0.80f, -r * 0.14f, -r * 0.98f)
+                    lineTo(0f, -r * 0.78f)
+                    lineTo(r * 0.14f, -r * 0.98f)
+                    cubicTo(r * 0.48f, -r * 0.80f, r * 0.44f, -r * 0.24f, 0f, 0f)
+                    close()
+                }
+                c.save()
+                c.translate(cx, cx)
+                p.shader = RadialGradient(0f, 0f, r, intArrayOf(0xF5FFF5F7.toInt(), 0xEEFFB7C5.toInt(), 0xE2F472B6.toInt()), floatArrayOf(0f, 0.56f, 1f), Shader.TileMode.CLAMP)
+                for (i in 0 until 5) {
+                    c.drawPath(petal, p)
+                    c.rotate(72f)
+                }
+                p.shader = null
+                p.color = 0xE6FDE68A.toInt()
+                c.drawCircle(0f, 0f, 2.0f, p)
+                c.restore()
+                blossomMini = b
+            }
+
+            sakuraBokeh = bakeBokeh(0x88FBCFE8.toInt(), 0x4CF472B6, 0x16831843)
+            moonBokeh = bakeBokeh(0x82E0E7FF.toInt(), 0x44A5B4FC, 0x16312E81)
+        }
+    }
+
+    // Draws pre-rounded moonlit sakura-glass corner sheen, subtle sakura-indigo rim and top highlight with ZERO clipPath (0 alloc)
+    private inner class SakuraOverlayDrawable(
+        private val radius: Float,
+        private val topOnly: Boolean = false,
+        private val branchAlpha: Float = 0.85f,
+        private val drawRim: Boolean = true
+    ) : Drawable() {
+        private val rimPath = Path()
+        private val rimRect = RectF()
+        private val dst1 = RectF()
+        private val dst2 = RectF()
+        private val bmpP = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val sheenP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val a1 = (branchAlpha * 255f).toInt().coerceIn(0, 255)
+        private val a2 = (branchAlpha * (if (topOnly) 0.48f else 0.50f) * 255f).toInt().coerceIn(0, 255)
+        private var cachedSheen: Bitmap? = null
+        private var sheenX1 = 0f
+        private var sheenX2 = 0f
+        private var sheenY = 0f
+        private var lastW = -1
+        private var lastH = -1
+
+        private fun rebuild(w: Float, h: Float) {
+            val d = resources.displayMetrics.density
+            if (branchAlpha > 0.01f) {
+                val sh = SakuraSheenAtlas.corner(d, radius)
+                cachedSheen = sh
+                val bw = Math.min(sh.width.toFloat(), w * 0.72f)
+                val bh = Math.min(sh.height.toFloat(), h * 0.95f)
+                dst1.set(w - bw, 0f, w, bh)
+                dst2.set(-bw, 0f, 0f, bh)
+            }
+            if (drawRim) {
+                rimP.strokeWidth = 0.95f * d
+                rimP.shader = LinearGradient(
+                    0f, 0f, 0f, h,
+                    intArrayOf(0x46FBCFE8, 0x18818CF8, 0x28FFB7C5),
+                    floatArrayOf(0f, 0.52f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                val ins = rimP.strokeWidth * 0.5f
+                rimRect.set(ins, ins, w - ins, h - ins)
+                if (topOnly) {
+                    rimPath.reset()
+                    rimPath.addRoundRect(rimRect, floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f), Path.Direction.CW)
+                }
+                val pad = Math.min(radius + 4f * d, w * 0.25f)
+                sheenX1 = pad
+                sheenX2 = w - pad
+                sheenY = 1.0f * d
+                sheenP.strokeWidth = 0.85f * d
+                sheenP.shader = LinearGradient(
+                    sheenX1, 0f, sheenX2, 0f,
+                    intArrayOf(0x00FFFFFF, 0x38FBCFE8, 0x54FFF5F7, 0x28F9A8D4, 0x00FFFFFF),
+                    floatArrayOf(0f, 0.28f, 0.52f, 0.78f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+        }
+
+        override fun draw(c: Canvas) {
+            val w = bounds.width().toFloat()
+            val h = bounds.height().toFloat()
+            if (w <= 0f || h <= 0f) return
+            if (bounds.width() != lastW || bounds.height() != lastH) {
+                lastW = bounds.width()
+                lastH = bounds.height()
+                rebuild(w, h)
+            }
+            c.save()
+            c.translate(bounds.left.toFloat(), bounds.top.toFloat())
+            if (branchAlpha > 0.01f) {
+                val sh = cachedSheen ?: SakuraSheenAtlas.corner(resources.displayMetrics.density, radius).also { cachedSheen = it }
+                bmpP.alpha = a1
+                c.drawBitmap(sh, null, dst1, bmpP)
+                if (topOnly) {
+                    c.save()
+                    c.scale(-1f, 1f, w * 0.5f, 0f)
+                    bmpP.alpha = a2
+                    c.drawBitmap(sh, null, dst1, bmpP)
+                    c.restore()
+                } else {
+                    c.save()
+                    c.translate(0f, h)
+                    c.scale(-1f, -1f)
+                    bmpP.alpha = a2
+                    c.drawBitmap(sh, null, dst2, bmpP)
+                    c.restore()
+                }
+            }
+            if (drawRim) {
+                if (topOnly) c.drawPath(rimPath, rimP)
+                else c.drawRoundRect(rimRect, radius, radius, rimP)
+                if (sheenX2 > sheenX1 + 8f) c.drawLine(sheenX1, sheenY, sheenX2, sheenY, sheenP)
+            }
+            c.restore()
+        }
+
+        override fun setAlpha(a: Int) {}
+        override fun setColorFilter(cf: ColorFilter?) {}
+
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    // Clean moonlit sakura horizon rim crowning the bottom nav bar (ZERO static glued petals — live falling petals physically land & rest right here!)
+    private inner class NavSakuraDriftView : View(this@MainActivity) {
+        private val barFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF0A0B12.toInt() }
+        private val glowP = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val lineP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private var lineY = 0f
+
+        init {
+            isClickable = false
+            isFocusable = false
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w <= 0 || h <= 0) return
+            val d = resources.displayMetrics.density
+            val wf = w.toFloat()
+            val hf = h.toFloat()
+            lineY = hf - 1.2f * d
+
+            glowP.shader = LinearGradient(
+                0f, 0f, 0f, hf,
+                intArrayOf(0x00F472B6, 0x1CF9A8D4, 0x38FBCFE8),
+                floatArrayOf(0f, 0.56f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            lineP.strokeWidth = 1.05f * d
+            lineP.shader = LinearGradient(
+                0f, 0f, wf, 0f,
+                intArrayOf(0x1CF472B6, 0x64FBCFE8, 0x94FFF5F7.toInt(), 0x64FBCFE8, 0x1CF472B6),
+                floatArrayOf(0f, 0.26f, 0.50f, 0.74f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+
+        override fun onDraw(c: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            c.drawRect(0f, lineY, w, h, barFill)
+            c.drawRect(0f, 0f, w, lineY, glowP)
+            c.drawLine(0f, lineY, w, lineY, lineP)
+        }
+    }
+
+    // Pre-baked TPDF-dithered Yozakura spring twilight sky with soft backlighting spring moon (living swaying tree renders in SakuraFxView! 0 OLED banding)
+    private inner class SakuraSkyDrawable : Drawable() {
+        private val bgP = Paint().apply { color = BG }
+        private val bmpP = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val dst = RectF()
+        private var cachedSky: Bitmap? = null
+        private var skyH = 0f
+        private var lastW = -1
+        private var lastH = -1
+        private var lastTop = -1
+
+        private fun bakeSky(vw: Int, sh: Float) {
+            val bw = Math.min(vw, 440).coerceAtLeast(160)
+            val bh = ((sh / vw.coerceAtLeast(1)) * bw).toInt().coerceIn(100, 390)
+            val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            val wf = bw.toFloat()
+            val hf = bh.toFloat()
+            val sc = bw.toFloat() / vw.coerceAtLeast(1).toFloat()
+            val d = resources.displayMetrics.density * sc
+
+            // 1. Serene Japanese spring-night indigo zenith -> deep twilight -> pure OLED BG
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.shader = LinearGradient(
+                0f, 0f, 0f, hf,
+                intArrayOf(0xFF121830.toInt(), 0xFF0E1224.toInt(), 0xFF090B14.toInt(), BG),
+                floatArrayOf(0f, 0.36f, 0.74f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawRect(0f, 0f, wf, hf, p)
+
+            // 2. Soft pale spring moon softly backlighting the right cherry tree canopy (moody, never glares)
+            val mx = wf * 0.72f
+            val my = (insetTop * sc) + 60f * d
+            val mr = 19f * d
+            p.shader = RadialGradient(
+                mx, my, mr * 5.2f,
+                intArrayOf(0x20FBCFE8, 0x12A5B4FC, 0x086366F1, 0x00121830),
+                floatArrayOf(0f, 0.28f, 0.60f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(mx, my, mr * 5.2f, p)
+            p.shader = RadialGradient(
+                mx - mr * 0.24f, my - mr * 0.24f, mr * 1.35f,
+                intArrayOf(0x62FFF5FA, 0x46D8DDF8, 0x28818CF8),
+                floatArrayOf(0f, 0.60f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(mx, my, mr, p)
+
+            // 3. Soft moonlit sakura-pink twilight glow behind upper-right tree bough
+            c.save()
+            c.scale(1.42f, 0.80f, wf * 0.88f, hf * 0.16f)
+            p.shader = RadialGradient(
+                wf * 0.88f, hf * 0.16f, wf * 0.66f,
+                intArrayOf(0x2AF9A8D4, 0x15F472B6, 0x086366F1, 0x00121830),
+                floatArrayOf(0f, 0.38f, 0.70f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(wf * 0.88f, hf * 0.16f, wf * 0.66f, p)
+            c.restore()
+
+            // 4. Whisper-subtle lavender-blush moonlight wash on upper-left sky
+            c.save()
+            c.rotate(-9f, wf * 0.22f, hf * 0.24f)
+            c.scale(1.85f, 0.52f, wf * 0.22f, hf * 0.24f)
+            p.shader = RadialGradient(
+                wf * 0.22f, hf * 0.24f, wf * 0.46f,
+                intArrayOf(0x1AFBCFE8, 0x0D818CF8, 0x00121830),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(wf * 0.22f, hf * 0.24f, wf * 0.46f, p)
+            c.restore()
+
+            // 5. Fine 1-LSB TPDF dither for band-free OLED deep indigo gradients
+            val px = IntArray(bw * bh)
+            bmp.getPixels(px, 0, bw, 0, 0, bw, bh)
+            var seed = 0x0405CAFE
+            for (i in px.indices) {
+                seed = seed * 1664525 + 1013904223
+                val t1 = ((seed ushr 16) and 0xFF)
+                seed = seed * 1664525 + 1013904223
+                val t2 = ((seed ushr 16) and 0xFF)
+                val dth = (t1 - t2) shr 8
+                if (dth != 0) {
+                    val col = px[i]
+                    val r = ((col ushr 16) and 0xFF) + dth
+                    val g = ((col ushr 8) and 0xFF) + dth
+                    val b = (col and 0xFF) + dth
+                    px[i] = (0xFF shl 24) or
+                            (r.coerceIn(0, 255) shl 16) or
+                            (g.coerceIn(0, 255) shl 8) or
+                            b.coerceIn(0, 255)
+                }
+            }
+            bmp.setPixels(px, 0, bw, 0, 0, bw, bh)
+            cachedSky?.recycle()
+            cachedSky = bmp
+        }
+
+        override fun draw(c: Canvas) {
+            val w = bounds.width()
+            val h = bounds.height()
+            if (w <= 0 || h <= 0) return
+            if (w != lastW || h != lastH || insetTop != lastTop) {
+                lastW = w
+                lastH = h
+                lastTop = insetTop
+                skyH = Math.min(h.toFloat(), 330f * resources.displayMetrics.density + insetTop)
+                bakeSky(w, skyH)
+                dst.set(bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), bounds.top + skyH)
+            }
+            c.drawRect(bounds, bgP)
+            cachedSky?.let { if (!it.isRecycled) c.drawBitmap(it, null, dst, bmpP) }
+        }
+
+        override fun setAlpha(a: Int) {}
+        override fun setColorFilter(cf: ColorFilter?) {}
+
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun getOpacity(): Int = PixelFormat.OPAQUE
+    }
+
+    // Living Sakura 2.0 Renderer: 3-part articulated swaying cherry tree canopy + canopy-shedding petals + whisper wind streams + REAL bottom-bar landing, resting, rustling & gust-takeoff petals (0 alloc, 0 trig in hot loop)
+    private inner class SakuraFxView(private val fg: Boolean) : View(this@MainActivity) {
+        private val maxCount = if (fg) 34 else 116
+        private val normalCount = if (fg) 20 else 62
+        private val starCount = if (fg) 0 else 16
+        private val windCount = if (fg) 0 else 4
+
+        // Pre-allocated 14x2 vertex mesh buffers for silky twilight sakura mist veils (0 alloc)
+        private val mCols = 14
+        private val mRows = 2
+        private val mVerts = FloatArray((mCols + 1) * (mRows + 1) * 2)
+        private val mColors = IntArray((mCols + 1) * (mRows + 1))
+        private val mEdgeEnv = FloatArray(mCols + 1) { c ->
+            val u = c.toFloat() / mCols.toFloat()
+            Math.pow(Math.sin(u * Math.PI), 0.72).toFloat()
+        }
+
+        // Rich multi-depth petal & blossom arrays (zero allocations during animation)
+        private val pX = FloatArray(maxCount)
+        private val pY = FloatArray(maxCount)
+        private val pVy = FloatArray(maxCount)
+        private val pWindMul = FloatArray(maxCount)
+        private val pSwayAmp = FloatArray(maxCount)
+        private val pSwaySpd = FloatArray(maxCount)
+        private val pPhase = FloatArray(maxCount)
+        private val pRot = FloatArray(maxCount)
+        private val pRotSpd = FloatArray(maxCount)
+        private val pFlip = FloatArray(maxCount)
+        private val pFlipSpd = FloatArray(maxCount)
+        private val pSz = FloatArray(maxCount)
+        private val pKind = IntArray(maxCount)  // Back: 0=far tiny, 1=mid notched, 2=near notched, 3=spinning 5-petal blossom | Fg: 0=live landing petal, 1=sakura bokeh, 2=moon bokeh
+        private val pHue = IntArray(maxCount)   // 0=pearl, 1=soft cherry pink, 2=deep sakura pink
+        private val pAlpha = FloatArray(maxCount)
+
+        // Foreground live bottom-bar landing physics state (0 = airborne, 1 = resting on nav bar, 2 = lifting off in gust)
+        private val pState = IntArray(maxCount)
+        private val pLandX = FloatArray(maxCount)
+        private val pLandY = FloatArray(maxCount)
+        private val pLandTimer = FloatArray(maxCount)
+        private val pLandDur = FloatArray(maxCount)
+        private val pRestRot = FloatArray(maxCount)
+        private val pSlideVx = FloatArray(maxCount)
+        private val pLiftVy = FloatArray(maxCount)
+
+        // Whisper-thin curved spring breeze streamlines
+        private val wProgress = FloatArray(windCount)
+        private val wSpd = FloatArray(windCount)
+        private val wBaseY = FloatArray(windCount)
+        private val wAmp = FloatArray(windCount)
+        private val wPhase = FloatArray(windCount)
+        private val wLen = FloatArray(windCount)
+
+        // Gentle twilight stars
+        private val stX = FloatArray(starCount)
+        private val stY = FloatArray(starCount)
+        private val stR = FloatArray(starCount)
+        private val stPhase = FloatArray(starCount)
+        private val stSpd = FloatArray(starCount)
+
+        private val spriteP = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val canopyP = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val mistP = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val starP = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val windP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val windPath = Path()
+        private val dst = RectF()
+        private var inited = false
+        private var running = false
+        private var lastMs = 0L
+        private var elapsed = 0f
+        private var curGust = 0.25f
+        private var rngState = if (fg) 0x0405F600 else 0x20270328
+        var scrollShift = 0f
+
+        init {
+            isClickable = false
+            isFocusable = false
+            visibility = View.GONE
+        }
+
+        private fun nextRand(): Float {
+            rngState = rngState * 1664525 + 1013904223
+            return ((rngState ushr 8) and 0xFFFFFF) / 16777216f
+        }
+
+        private fun activeCount(): Int = if (sakStorm) maxCount else normalCount
+
+        // Spawns a back-layer petal either directly from the overhanging right cherry tree canopy (~62%) or the breeze edges (~38%)
+        private fun respawnBackPetal(i: Int, w: Float, d: Float) {
+            val fromTree = nextRand() < 0.62f
+            if (fromTree) {
+                val topAnchor = insetTop.toFloat()
+                pX[i] = w * (0.50f + nextRand() * 0.50f)
+                pY[i] = topAnchor + (12f + nextRand() * 92f) * d
+            } else {
+                pY[i] = -pSz[i] * 1.4f
+                pX[i] = nextRand() * w
+            }
+            pPhase[i] = nextRand() * 6.283f
+        }
+
+        private fun seedParticles(w: Int, h: Int) {
+            val d = resources.displayMetrics.density
+            SakuraSpriteAtlas.ensure()
+            if (!fg) {
+                SakuraMistAtlas.ensure()
+                SakuraCanopyAtlas.ensure(d)
+            }
+            val navY = if (fg && screen == 0 && (navHost?.height ?: 0) > 0) {
+                (navHost?.top ?: h).toFloat() + 2.2f * d
+            } else -1f
+            var preLanded = 0
+
+            for (i in 0 until maxCount) {
+                pX[i] = nextRand() * w
+                pY[i] = nextRand() * h
+                pPhase[i] = nextRand() * 6.283f
+                pRot[i] = nextRand() * 360f
+                pFlip[i] = nextRand() * 6.283f
+                pHue[i] = i % 3
+                pState[i] = 0
+
+                if (fg) {
+                    val kv = if (i % 5 == 4) (if (i % 2 == 0) 1 else 2) else 0 // 80% live landing sakura petals, 20% soft bokeh
+                    pKind[i] = kv
+                    if (kv == 0) {
+                        pSz[i] = (8.8f + nextRand() * 5.2f) * d
+                        pVy[i] = (20f + nextRand() * 16f) * d
+                        pWindMul[i] = 1.05f + nextRand() * 0.42f
+                        pSwayAmp[i] = (10f + nextRand() * 14f) * d
+                        pSwaySpd[i] = 0.58f + nextRand() * 0.50f
+                        pRotSpd[i] = (if (nextRand() > 0.5f) 1f else -1f) * (24f + nextRand() * 38f)
+                        pFlipSpd[i] = 1.40f + nextRand() * 1.90f
+                        pAlpha[i] = 0.28f + nextRand() * 0.20f
+                        // Seed 4 live petals already gently resting on the bottom bar so life is visible immediately
+                        if (navY > 0f && preLanded < 4 && i < normalCount) {
+                            val sideLeft = preLanded % 2 == 0
+                            val rx = if (sideLeft) w * (0.08f + nextRand() * 0.28f) else w * (0.64f + nextRand() * 0.28f)
+                            pState[i] = 1
+                            pLandX[i] = rx
+                            pLandY[i] = navY + (nextRand() - 0.4f) * 2.6f * d
+                            pLandTimer[i] = nextRand() * 2.5f
+                            pLandDur[i] = 4.2f + nextRand() * 4.0f
+                            pRestRot[i] = (nextRand() - 0.5f) * 32f
+                            pRot[i] = pRestRot[i]
+                            pSlideVx[i] = 0f
+                            preLanded++
+                        }
+                    } else {
+                        pSz[i] = (10.5f + nextRand() * 7.0f) * d
+                        pVy[i] = (10f + nextRand() * 10f) * d
+                        pWindMul[i] = 0.72f + nextRand() * 0.35f
+                        pSwayAmp[i] = (9f + nextRand() * 12f) * d
+                        pSwaySpd[i] = 0.42f + nextRand() * 0.42f
+                        pRotSpd[i] = 0f
+                        pFlipSpd[i] = 0f
+                        pAlpha[i] = 0.08f + nextRand() * 0.08f
+                    }
+                } else {
+                    val m = i % 9
+                    val kv = when {
+                        m <= 2 -> 0 // 33% far dreamy tiny sakura petals
+                        m <= 6 -> 1 // 44% mid crisp notched sakura petals (Minecraft Cherry Grove feel!)
+                        m == 7 -> 2 // 11% closer vibrant sakura petals
+                        else -> 3   // 11% rare intact spinning 5-petal mini cherry blossoms
+                    }
+                    pKind[i] = kv
+                    when (kv) {
+                        0 -> {
+                            pSz[i] = (4.2f + nextRand() * 2.4f) * d
+                            pVy[i] = (9f + nextRand() * 9f) * d
+                            pWindMul[i] = 0.42f + nextRand() * 0.28f
+                            pSwayAmp[i] = (6f + nextRand() * 8f) * d
+                            pSwaySpd[i] = 0.48f + nextRand() * 0.45f
+                            pRotSpd[i] = (if (nextRand() > 0.5f) 1f else -1f) * (16f + nextRand() * 26f)
+                            pFlipSpd[i] = 1.0f + nextRand() * 1.4f
+                            pAlpha[i] = 0.36f + nextRand() * 0.30f
+                        }
+                        1 -> {
+                            pSz[i] = (7.4f + nextRand() * 3.8f) * d
+                            pVy[i] = (14f + nextRand() * 13f) * d
+                            pWindMul[i] = 0.80f + nextRand() * 0.36f
+                            pSwayAmp[i] = (10f + nextRand() * 14f) * d
+                            pSwaySpd[i] = 0.62f + nextRand() * 0.55f
+                            pRotSpd[i] = (if (nextRand() > 0.5f) 1f else -1f) * (22f + nextRand() * 40f)
+                            pFlipSpd[i] = 1.45f + nextRand() * 2.15f
+                            pAlpha[i] = 0.56f + nextRand() * 0.34f
+                        }
+                        2 -> {
+                            pSz[i] = (10.2f + nextRand() * 4.2f) * d
+                            pVy[i] = (18f + nextRand() * 13f) * d
+                            pWindMul[i] = 1.04f + nextRand() * 0.38f
+                            pSwayAmp[i] = (13f + nextRand() * 16f) * d
+                            pSwaySpd[i] = 0.68f + nextRand() * 0.55f
+                            pRotSpd[i] = (if (nextRand() > 0.5f) 1f else -1f) * (20f + nextRand() * 36f)
+                            pFlipSpd[i] = 1.55f + nextRand() * 2.0f
+                            pAlpha[i] = 0.66f + nextRand() * 0.28f
+                        }
+                        else -> {
+                            pSz[i] = (11.2f + nextRand() * 4.4f) * d
+                            pVy[i] = (13f + nextRand() * 10f) * d
+                            pWindMul[i] = 0.86f + nextRand() * 0.32f
+                            pSwayAmp[i] = (11f + nextRand() * 13f) * d
+                            pSwaySpd[i] = 0.50f + nextRand() * 0.42f
+                            pRotSpd[i] = (if (nextRand() > 0.5f) 1f else -1f) * (18f + nextRand() * 28f)
+                            pFlipSpd[i] = 0.85f + nextRand() * 1.15f
+                            pAlpha[i] = 0.58f + nextRand() * 0.30f
+                        }
+                    }
+                }
+            }
+            for (i in 0 until windCount) {
+                wProgress[i] = i * 0.32f
+                wSpd[i] = 0.14f + i * 0.025f
+                wBaseY[i] = insetTop.toFloat() + h * (0.12f + i * 0.17f)
+                wAmp[i] = (14f + i * 4.5f) * d
+                wPhase[i] = i * 1.9f
+                wLen[i] = w * (0.34f + i * 0.05f)
+            }
+            for (i in 0 until starCount) {
+                stX[i] = nextRand() * w
+                stY[i] = insetTop.toFloat() + nextRand() * Math.min(h * 0.32f, 240f * d)
+                stR[i] = (0.55f + nextRand() * 0.65f) * d
+                stPhase[i] = nextRand() * 6.283f
+                stSpd[i] = 0.60f + nextRand() * 1.10f
+            }
+            inited = true
+        }
+
+        private val ticker = object : Runnable {
+            override fun run() {
+                if (!running) return
+                val now = SystemClock.uptimeMillis()
+                val diff = now - lastMs
+                if (diff < 12L) {
+                    postOnAnimation(this)
+                    return
+                }
+                val dt = (diff / 1000f).coerceIn(0.001f, 0.05f)
+                lastMs = now
+                elapsed += dt
+                if (elapsed > 3600f) elapsed -= 3600f
+                val w = width.toFloat()
+                val h = height.toFloat()
+                if (inited && w > 0f && h > 0f) {
+                    val d = resources.displayMetrics.density
+                    val storm = sakStorm
+                    // Organic breathing spring breeze: calm float -> soft sweeping gust -> calm float
+                    val gust = (0.5f + 0.5f * fastSin(elapsed * 0.44f)) * (0.5f + 0.5f * fastSin(elapsed * 0.20f + 1.1f))
+                    curGust = gust
+                    val windX = (if (storm) (34f + 56f * gust) else (14f + 28f * gust)) * d
+                    val liftMul = (1.0f - gust * 0.25f) * (if (storm) 1.30f else 1.0f)
+                    val rotMul = (1.0f + gust * 0.55f) * (if (storm) 1.35f else 1.0f)
+                    val cnt = activeCount()
+
+                    if (!fg) {
+                        for (i in 0 until cnt) {
+                            pY[i] += pVy[i] * liftMul * dt
+                            pX[i] += windX * pWindMul[i] * dt
+                            if (pRotSpd[i] != 0f) pRot[i] = (pRot[i] + pRotSpd[i] * rotMul * dt) % 360f
+                            if (pFlipSpd[i] != 0f) pFlip[i] = (pFlip[i] + pFlipSpd[i] * (1f + gust * 0.4f) * dt) % 6.283185f
+                            val pad = pSz[i] * 1.5f
+                            if (pY[i] > h + pad) {
+                                respawnBackPetal(i, w, d)
+                            }
+                            if (pX[i] > w + pad) pX[i] -= w + pad * 2f
+                            else if (pX[i] < -pad) pX[i] += w + pad * 2f
+                        }
+                        val wMul = (1.0f + gust * 0.95f) * (if (storm) 1.45f else 1.0f)
+                        for (i in 0 until windCount) {
+                            wProgress[i] += wSpd[i] * wMul * dt
+                            if (wProgress[i] > 1.55f) {
+                                wProgress[i] = -0.35f - nextRand() * 0.45f
+                                wBaseY[i] = insetTop.toFloat() + h * (0.10f + nextRand() * 0.56f)
+                            }
+                        }
+                    } else {
+                        // Live bottom-bar landing, resting, rustling & gust-takeoff physics!
+                        val navVisible = screen == 0 && (navHost?.height ?: 0) > 0
+                        val navY = if (navVisible) (navHost?.top ?: h).toFloat() + 2.2f * d else -1f
+                        val maxLanded = if (storm) 14 else 9
+                        var landedNow = 0
+                        for (i in 0 until cnt) if (pState[i] == 1) landedNow++
+
+                        for (i in 0 until cnt) {
+                            val kv = pKind[i]
+                            if (kv != 0) {
+                                // Bokeh orb
+                                pY[i] += pVy[i] * dt
+                                pX[i] += windX * pWindMul[i] * dt
+                                val pad = pSz[i] * 1.5f
+                                if (pY[i] > h + pad) {
+                                    pY[i] = -pad
+                                    pX[i] = ((pX[i] + w * 0.37f + i * 23f) % w + w) % w
+                                }
+                                if (pX[i] > w + pad) pX[i] -= w + pad * 2f
+                                continue
+                            }
+
+                            when (pState[i]) {
+                                0 -> { // AIRBORNE: drifting down through the spring breeze
+                                    pY[i] += pVy[i] * liftMul * dt
+                                    pX[i] += windX * pWindMul[i] * dt
+                                    pRot[i] = (pRot[i] + pRotSpd[i] * rotMul * dt) % 360f
+                                    pFlip[i] = (pFlip[i] + pFlipSpd[i] * (1f + gust * 0.35f) * dt) % 6.283185f
+
+                                    val dx = fastSin(elapsed * pSwaySpd[i] + pPhase[i]) * pSwayAmp[i]
+                                    val screenX = pX[i] + dx
+                                    // Physically land on top edge of the bottom navigation bar (clear of the center + FAB!)
+                                    if (navY > 0f && landedNow < maxLanded &&
+                                        pY[i] >= navY - 4f * d && pY[i] <= navY + 14f * d &&
+                                        screenX > 10f * d && screenX < w - 10f * d &&
+                                        Math.abs(screenX - w * 0.5f) > 34f * d
+                                    ) {
+                                        pState[i] = 1
+                                        pLandX[i] = screenX
+                                        pLandY[i] = navY + (nextRand() - 0.40f) * 2.8f * d
+                                        pLandTimer[i] = 0f
+                                        pLandDur[i] = 4.2f + nextRand() * 5.0f
+                                        pRestRot[i] = (nextRand() - 0.5f) * 34f
+                                        pSlideVx[i] = windX * 0.24f
+                                        landedNow++
+                                    } else {
+                                        val pad = pSz[i] * 1.5f
+                                        if (pY[i] > h + pad) {
+                                            // Respawn cleanly from the upper sky / cherry canopy zone
+                                            pY[i] = -pad
+                                            pX[i] = if (nextRand() < 0.65f) w * (0.28f + nextRand() * 0.72f) else nextRand() * w
+                                        }
+                                        if (pX[i] > w + pad) pX[i] -= w + pad * 2f
+                                        else if (pX[i] < -pad) pX[i] += w + pad * 2f
+                                    }
+                                }
+                                1 -> { // RESTING LIVE ON THE BOTTOM BAR: settles with friction, rustles in breeze, lifts off in gusts!
+                                    if (!navVisible) {
+                                        // Screen changed away from main tabs -> sweep smoothly back into air
+                                        pState[i] = 0
+                                        pX[i] = pLandX[i]
+                                        pY[i] = pLandY[i]
+                                    } else {
+                                        pLandTimer[i] += dt
+                                        // Keep pinned vertically even if bar inset adjusts
+                                        pLandY[i] += (navY - pLandY[i]) * Math.min(1f, 3f * dt)
+                                        // Touchdown friction slide
+                                        pSlideVx[i] *= (1f - 5.5f * dt).coerceIn(0.6f, 0.99f)
+                                        pLandX[i] += pSlideVx[i] * dt
+                                        // Smoothly ease angle flat onto the bar
+                                        var dRot = pRestRot[i] - pRot[i]
+                                        while (dRot > 180f) dRot -= 360f
+                                        while (dRot < -180f) dRot += 360f
+                                        pRot[i] += dRot * Math.min(1f, 8f * dt)
+
+                                        // Lift back up into the wind when rest time ends OR a strong gust catches it!
+                                        val gustLift = gust > 0.76f && pLandTimer[i] > 2.4f && nextRand() < (dt * 1.6f)
+                                        if (pLandTimer[i] >= pLandDur[i] || gustLift || pLandX[i] > w - 8f * d) {
+                                            pState[i] = 2
+                                            pLandTimer[i] = 0f
+                                            pSlideVx[i] = windX * (0.95f + nextRand() * 0.55f)
+                                            pLiftVy[i] = -(22f + nextRand() * 24f) * d
+                                        }
+                                    }
+                                }
+                                else -> { // 2 = LIFTING OFF INTO THE BREEZE!
+                                    pLandTimer[i] += dt
+                                    pLandX[i] += pSlideVx[i] * dt
+                                    pLandY[i] += pLiftVy[i] * dt
+                                    pLiftVy[i] += 14f * d * dt // gentle upward arc curving into wind
+                                    pRot[i] = (pRot[i] + pRotSpd[i] * 1.4f * dt) % 360f
+                                    pFlip[i] = (pFlip[i] + pFlipSpd[i] * 1.5f * dt) % 6.283185f
+                                    if (pLandTimer[i] > 1.15f || pLandX[i] > w + pSz[i] * 2f) {
+                                        pState[i] = 0
+                                        pY[i] = -pSz[i] * 1.5f
+                                        pX[i] = w * (0.20f + nextRand() * 0.80f)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                invalidate()
+                postOnAnimation(this)
+            }
+        }
+
+        fun setActive(on: Boolean) {
+            if (on) {
+                visibility = View.VISIBLE
+                if (!inited && width > 0 && height > 0) seedParticles(width, height)
+                if (!running) {
+                    running = true
+                    lastMs = SystemClock.uptimeMillis()
+                    postOnAnimation(ticker)
+                }
+            } else {
+                running = false
+                removeCallbacks(ticker)
+                visibility = View.GONE
+            }
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w > 0 && h > 0 && (running || visibility == View.VISIBLE)) seedParticles(w, h)
+        }
+
+        override fun onDetachedFromWindow() {
+            super.onDetachedFromWindow()
+            running = false
+            removeCallbacks(ticker)
+        }
+
+        // Draws one silky twilight sakura mist veil via 14x2 GPU vertex mesh (0 alloc, 0 trig)
+        private fun drawMistVeil(
+            c: Canvas, bmp: Bitmap, w: Float, topFade: Float,
+            baseY: Float, ribbonH: Float, driftSpd: Float, waveFreq: Float,
+            ampY: Float, foldX: Float, phaseOff: Float, maxAlpha: Float
+        ) {
+            val cols1 = mCols + 1
+            val xStart = -w * 0.08f
+            val xSpan = w * 1.16f
+            val t = elapsed
+            for (col in 0..mCols) {
+                val u = col.toFloat() / mCols.toFloat()
+                val baseX = xStart + u * xSpan
+                val wBot = fastSin(u * waveFreq - t * driftSpd + phaseOff) * ampY +
+                        fastSin(u * (waveFreq * 1.7f) + t * (driftSpd * 0.5f) + phaseOff * 1.5f) * (ampY * 0.38f)
+                val wTop = fastSin(u * waveFreq - t * driftSpd + phaseOff - 0.8f) * (ampY * 0.68f)
+                val fxBot = fastSin(u * (waveFreq * 1.1f) - t * (driftSpd * 0.65f) + phaseOff) * foldX
+                val fxTop = fastSin(u * (waveFreq * 1.1f) - t * (driftSpd * 0.65f) + phaseOff + 0.85f) * (foldX * 0.68f)
+                val localH = ribbonH * (0.82f + 0.24f * (0.5f + 0.5f * fastSin(u * 4.2f + t * 0.5f + phaseOff)))
+                val y2 = baseY + wBot
+                val y1 = y2 - localH * 0.50f + (wTop - wBot) * 0.36f
+                val y0 = y2 - localH + (wTop - wBot) * 0.50f
+
+                val i0 = col
+                val i1 = cols1 + col
+                val i2 = cols1 * 2 + col
+                mVerts[i0 * 2] = baseX + fxTop
+                mVerts[i0 * 2 + 1] = y0
+                mVerts[i1 * 2] = baseX + (fxBot + fxTop) * 0.5f
+                mVerts[i1 * 2 + 1] = y1
+                mVerts[i2 * 2] = baseX + fxBot
+                mVerts[i2 * 2 + 1] = y2
+
+                val breath = 0.44f + 0.56f * (0.5f + 0.5f * fastSin(u * 5.0f - t * (driftSpd * 0.85f) + phaseOff))
+                val env = mEdgeEnv[col] * topFade * breath * maxAlpha
+                val a2 = (env * 228f).toInt().coerceIn(0, 210)
+                val a1 = (env * 0.82f * 228f).toInt().coerceIn(0, 185)
+                val a0 = (env * 0.40f * 228f).toInt().coerceIn(0, 110)
+                mColors[i0] = (a0 shl 24) or 0xFFFFFF
+                mColors[i1] = (a1 shl 24) or 0xFFFFFF
+                mColors[i2] = (a2 shl 24) or 0xFFFFFF
+            }
+            mistP.alpha = 255
+            c.drawBitmapMesh(bmp, mCols, mRows, mVerts, 0, mColors, 0, mistP)
+        }
+
+        // Draws the 3-piece articulated, moody night-lit Yozakura Cherry Tree on the right side (100% clear of Total Balance! 3 GPU draws, 0 alloc, 0 trig)
+        private fun drawSwayingCanopy(c: Canvas, w: Float, d: Float, topFade: Float) {
+            val mainBmp = SakuraCanopyAtlas.rightMain ?: return
+            val droopBmp = SakuraCanopyAtlas.rightDroop ?: return
+            val tipBmp = SakuraCanopyAtlas.rightTip ?: return
+
+            val storm = sakStorm
+            val gust = curGust
+            val ampMul = if (storm) 1.50f else 1.0f
+            val yAnchor = insetTop.toFloat() - scrollShift * 0.34f
+            val s = SakuraCanopyAtlas.scaleS
+            val treeScale = (w / (370f * d)).coerceIn(0.86f, 1.12f) * (d / s)
+
+            // Smooth hierarchical wind sway angles (outer twigs sway wider & lag behind main bough like real wood!)
+            val mainAng = (-0.4f + gust * 2.0f + fastSin(elapsed * 0.85f) * 0.65f) * ampMul
+            val droopAng = (-0.7f + gust * 3.4f + fastSin(elapsed * 1.15f - 0.6f) * 1.35f) * ampMul
+            val tipAng = (-0.9f + gust * 4.8f + fastSin(elapsed * 1.55f - 1.1f) * 1.80f) * ampMul
+
+            canopyP.alpha = (topFade * 212f).toInt().coerceIn(0, 216)
+
+            // Anchored cleanly at upper-right corner so Total Balance on the left stays 100% unobstructed & razor-sharp
+            val rootX = w + 4f * d
+            val rootY = yAnchor + 6f * d
+            c.save()
+            c.translate(rootX, rootY)
+            c.rotate(mainAng)
+            c.scale(treeScale, treeScale)
+
+            // 1. Slender weeping shidare-zakura branch (pivots pixel-perfectly from right-mid fork with delayed spring sway)
+            c.save()
+            c.translate(-56f * s, 14f * s)
+            c.rotate(droopAng - mainAng * 0.45f)
+            c.drawBitmap(droopBmp, -SakuraCanopyAtlas.droopPx, -SakuraCanopyAtlas.droopPy, canopyP)
+            c.restore()
+
+            // 2. Airy outer tip twig (pivots from outer end high above header text, flutters sensitively in gusts)
+            c.save()
+            c.translate(-126f * s, 18f * s)
+            c.rotate(tipAng - mainAng * 0.50f)
+            c.drawBitmap(tipBmp, -SakuraCanopyAtlas.tipPx, -SakuraCanopyAtlas.tipPy, canopyP)
+            c.restore()
+
+            // 3. Primary gnarled arching cherry bough + delicate night-lit blossom bouquets
+            c.drawBitmap(mainBmp, -SakuraCanopyAtlas.mainPx, -SakuraCanopyAtlas.mainPy, canopyP)
+            c.restore()
+        }
+
+        // Draws 4 whisper-thin curving spring breeze streamlines so the user literally FEELS the wind gliding past (0 alloc, 0 trig)
+        private fun drawWindStreams(c: Canvas, w: Float, d: Float) {
+            val storm = sakStorm
+            val gustBoost = 0.45f + 0.55f * curGust
+            val yShift = scrollShift * 0.08f
+            windP.strokeWidth = (if (storm) 1.45f else 1.15f) * d
+            for (i in 0 until windCount) {
+                val prog = wProgress[i]
+                if (prog < -0.25f || prog > 1.35f) continue
+                val env = fastSin(((prog + 0.25f) / 1.60f).coerceIn(0f, 1f) * 3.14159f)
+                val al = (env * gustBoost * (if (storm) 46f else 30f)).toInt().coerceIn(0, 56)
+                if (al < 3) continue
+                val headX = prog * (w + wLen[i]) - wLen[i] * 0.35f
+                val tailX = headX - wLen[i]
+                val by = wBaseY[i] - yShift
+                windPath.reset()
+                val segs = 10
+                for (s in 0..segs) {
+                    val f = s.toFloat() / segs.toFloat()
+                    val sx = tailX + (headX - tailX) * f
+                    val sy = by + f * 18f * d + fastSin(f * 5.2f + wPhase[i] + elapsed * 0.8f) * wAmp[i] * (0.4f + 0.6f * f)
+                    if (s == 0) windPath.moveTo(sx, sy) else windPath.lineTo(sx, sy)
+                }
+                windP.color = (al shl 24) or if (i % 2 == 0) 0xFBCFE8 else 0xE0E7FF
+                c.drawPath(windPath, windP)
+            }
+        }
+
+        override fun onDraw(c: Canvas) {
+            if (!inited) return
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val d = resources.displayMetrics.density
+
+            if (!fg) {
+                val topFade = (1f - (scrollShift / (280f * d))).coerceIn(0f, 1f)
+                if (topFade > 0.02f) {
+                    // 1. Soft twilight sakura & indigo mist veils
+                    val vp = SakuraMistAtlas.veilPink
+                    val vi = SakuraMistAtlas.veilIndigo
+                    val yAnchor = insetTop.toFloat() - scrollShift * 0.14f
+                    if (vi != null) {
+                        drawMistVeil(
+                            c, vi, w, topFade,
+                            baseY = yAnchor + 150f * d,
+                            ribbonH = 132f * d,
+                            driftSpd = 0.42f,
+                            waveFreq = 4.2f,
+                            ampY = 16f * d,
+                            foldX = 16f * d,
+                            phaseOff = 2.4f,
+                            maxAlpha = 0.46f
+                        )
+                    }
+                    if (vp != null) {
+                        drawMistVeil(
+                            c, vp, w, topFade,
+                            baseY = yAnchor + 170f * d,
+                            ribbonH = 118f * d,
+                            driftSpd = 0.56f,
+                            waveFreq = 4.8f,
+                            ampY = 14f * d,
+                            foldX = 14f * d,
+                            phaseOff = 0.4f,
+                            maxAlpha = 0.40f
+                        )
+                    }
+
+                    // 2. Calm twinkling spring twilight stars
+                    val starShift = scrollShift * 0.04f
+                    for (i in 0 until starCount) {
+                        val syPos = stY[i] - starShift
+                        if (syPos < -4f) continue
+                        val tw = 0.25f + 0.75f * (0.5f + 0.5f * fastSin(elapsed * stSpd[i] + stPhase[i]))
+                        val a = (tw * topFade * 140f).toInt().coerceIn(14, 155)
+                        starP.color = (a shl 24) or if (i % 3 == 0) 0xFBCFE8 else 0xEEF2FF
+                        c.drawCircle(stX[i], syPos, stR[i], starP)
+                    }
+
+                    // 3. LIVING ARTICULATED WIND-SWAYING YOZAKURA CHERRY TREE CANOPY!
+                    drawSwayingCanopy(c, w, d, topFade)
+                }
+
+                // 4. Whisper-thin breeze streamlines across the screen
+                drawWindStreams(c, w, d)
+            }
+
+            // 5. Rich multi-depth authentic notched Sakura petals, spinning 5-petal mini blossoms & live bottom-bar landing petals
+            val spPearl = SakuraSpriteAtlas.petalPearl ?: return
+            val spSoft = SakuraSpriteAtlas.petalSoft ?: return
+            val spDeep = SakuraSpriteAtlas.petalDeep ?: return
+            val spTiny = SakuraSpriteAtlas.petalTiny ?: return
+            val spBlos = SakuraSpriteAtlas.blossomMini ?: return
+            val bkSak = SakuraSpriteAtlas.sakuraBokeh ?: return
+            val bkMoon = SakuraSpriteAtlas.moonBokeh ?: return
+
+            val cnt = activeCount()
+            val stormMul = if (sakStorm) 1.08f else 1.0f
+            for (i in 0 until cnt) {
+                val kv = pKind[i]
+                val s = pSz[i]
+
+                if (fg) {
+                    if (kv != 0) {
+                        // Foreground soft bokeh orb
+                        val dx = fastSin(elapsed * pSwaySpd[i] + pPhase[i]) * pSwayAmp[i]
+                        val half = s * 0.5f
+                        var px = pX[i] + dx
+                        if (px < -s) px += w + s * 2f
+                        else if (px > w + s) px -= w + s * 2f
+                        var py = (pY[i] - scrollShift * 0.16f) % (h + s * 2f)
+                        if (py < -s) py += h + s * 2f
+                        spriteP.alpha = (pAlpha[i] * stormMul * 255f).toInt().coerceIn(8, 66)
+                        dst.set(px - half, py - half, px + half, py + half)
+                        c.drawBitmap(if (kv == 1) bkSak else bkMoon, null, dst, spriteP)
+                        continue
+                    }
+
+                    val bmp = when (pHue[i]) { 0 -> spPearl; 1 -> spSoft; else -> spDeep }
+                    when (pState[i]) {
+                        0 -> { // Airborne foreground petal drifting toward the bottom bar
+                            val dx = fastSin(elapsed * pSwaySpd[i] + pPhase[i]) * pSwayAmp[i]
+                            var px = pX[i] + dx
+                            if (px < -s) px += w + s * 2f
+                            else if (px > w + s) px -= w + s * 2f
+                            val py = pY[i]
+                            val flipW = fastSin(pFlip[i])
+                            val scaleY = 0.28f + 0.72f * Math.abs(flipW)
+                            val hw = s * 0.58f
+                            val hh = hw * (20f / 26f) * scaleY
+                            // Softly brightens as it descends near the bottom bar to land crisply!
+                            val nearBar = ((py - h * 0.72f) / (h * 0.20f)).coerceIn(0f, 1f)
+                            val al = (pAlpha[i] + nearBar * 0.45f) * stormMul
+                            spriteP.alpha = (al * 255f).toInt().coerceIn(32, 230)
+                            c.save()
+                            c.rotate(pRot[i], px, py)
+                            dst.set(px - hw, py - hh, px + hw, py + hh)
+                            c.drawBitmap(bmp, null, dst, spriteP)
+                            c.restore()
+                        }
+                        1 -> { // PHYSICALLY RESTING ON THE BOTTOM BAR (rustles gently when wind gusts!)
+                            val rustle = if (curGust > 0.52f) fastSin(elapsed * 14f + pPhase[i]) * (curGust - 0.52f) else 0f
+                            val px = pLandX[i] + rustle * 2.0f * d
+                            val py = pLandY[i] - Math.abs(rustle) * 1.1f * d
+                            val rotDeg = pRot[i] + rustle * 9f
+                            val hw = s * 0.54f
+                            val hh = hw * (20f / 26f) * 0.58f
+                            spriteP.alpha = 228
+                            c.save()
+                            c.rotate(rotDeg, px, py)
+                            dst.set(px - hw, py - hh, px + hw, py + hh)
+                            c.drawBitmap(bmp, null, dst, spriteP)
+                            c.restore()
+                        }
+                        else -> { // 2 = LIFTING OFF THE BAR INTO THE WIND!
+                            val u = (pLandTimer[i] / 1.15f).coerceIn(0f, 1f)
+                            val fade = (1f - u) * (1f - u * 0.35f)
+                            val flipW = fastSin(pFlip[i])
+                            val scaleY = 0.32f + 0.68f * Math.abs(flipW)
+                            val hw = s * 0.56f
+                            val hh = hw * (20f / 26f) * scaleY
+                            spriteP.alpha = (fade * 225f).toInt().coerceIn(0, 228)
+                            c.save()
+                            c.rotate(pRot[i], pLandX[i], pLandY[i])
+                            dst.set(pLandX[i] - hw, pLandY[i] - hh, pLandX[i] + hw, pLandY[i] + hh)
+                            c.drawBitmap(bmp, null, dst, spriteP)
+                            c.restore()
+                        }
+                    }
+                } else {
+                    // Back-layer multi-depth falling Sakura petals & spinning 5-petal mini blossoms
+                    val dx = fastSin(elapsed * pSwaySpd[i] + pPhase[i]) * pSwayAmp[i]
+                    val paraY = when (kv) {
+                        0 -> scrollShift * 0.04f
+                        1 -> scrollShift * 0.10f
+                        2 -> scrollShift * 0.14f
+                        else -> scrollShift * 0.12f
+                    }
+                    var px = pX[i] + dx
+                    if (px < -s) px += w + s * 2f
+                    else if (px > w + s) px -= w + s * 2f
+                    var py = (pY[i] - paraY) % (h + s * 2f)
+                    if (py < -s) py += h + s * 2f
+
+                    if (kv == 3) {
+                        val flipW = fastSin(pFlip[i])
+                        val half = s * 0.5f
+                        val halfY = half * (0.68f + 0.32f * Math.abs(flipW))
+                        spriteP.alpha = (pAlpha[i] * stormMul * 255f).toInt().coerceIn(30, 232)
+                        c.save()
+                        c.rotate(pRot[i], px, py)
+                        dst.set(px - half, py - halfY, px + half, py + halfY)
+                        c.drawBitmap(spBlos, null, dst, spriteP)
+                        c.restore()
+                    } else {
+                        val flipW = fastSin(pFlip[i])
+                        val scaleY = 0.28f + 0.72f * Math.abs(flipW)
+                        val hw = s * 0.58f
+                        val hh = hw * (20f / 26f) * scaleY
+                        val glint = 0.78f + 0.26f * Math.abs(flipW)
+                        spriteP.alpha = (pAlpha[i] * stormMul * glint * 255f).toInt().coerceIn(18, 240)
+                        val bmp = if (kv == 0) spTiny else when (pHue[i]) {
+                            0 -> spPearl
+                            1 -> spSoft
+                            else -> spDeep
+                        }
+                        c.save()
+                        c.rotate(pRot[i], px, py)
+                        dst.set(px - hw, py - hh, px + hw, py + hh)
+                        c.drawBitmap(bmp, null, dst, spriteP)
+                        c.restore()
+                    }
+                }
+            }
+        }
+    }
+
+    // Minimalist authentic 5-petal notched Sakura blossom vector icon (EVEN_ODD center cutout, precomputed in onSizeChanged, 0 alloc)
+    private fun sakuraIcon(tint: Int = 0xFFFFB7C5.toInt()): View = object : View(this@MainActivity) {
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = tint
+            style = Paint.Style.FILL
+        }
+        private val path = Path().apply { fillType = Path.FillType.EVEN_ODD }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            path.reset()
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            val r = Math.min(cx, cy) * 0.92f
+            val mat = android.graphics.Matrix()
+            val one = Path().apply {
+                moveTo(0f, -r * 0.14f)
+                cubicTo(-r * 0.44f, -r * 0.28f, -r * 0.46f, -r * 0.80f, -r * 0.14f, -r * 0.98f)
+                lineTo(0f, -r * 0.78f)
+                lineTo(r * 0.14f, -r * 0.98f)
+                cubicTo(r * 0.46f, -r * 0.80f, r * 0.44f, -r * 0.28f, 0f, -r * 0.14f)
+                close()
+            }
+            val tmp = Path()
+            for (i in 0 until 5) {
+                tmp.set(one)
+                mat.reset()
+                mat.postRotate(i * 72f)
+                mat.postTranslate(cx, cy)
+                tmp.transform(mat)
+                path.addPath(tmp)
+            }
+            path.addCircle(cx, cy, r * 0.16f, Path.Direction.CW)
+        }
+
+        override fun onDraw(c: Canvas) = c.drawPath(path, p)
+    }
+
     private fun isWinterSeason(): Boolean {
         val c = Calendar.getInstance()
         val m = c.get(Calendar.MONTH)
@@ -4701,12 +6282,21 @@ class MainActivity : Activity() {
         return m == Calendar.FEBRUARY && d in 13..15
     }
 
-    // Active seasonal theme: 0 = Default, 1 = Winter, 2 = New Year, 3 = Halloween, 4 = Valentine's Day
+    private fun isSakuraSeason(): Boolean {
+        val c = Calendar.getInstance()
+        val m = c.get(Calendar.MONTH)
+        val d = c.get(Calendar.DAY_OF_MONTH)
+        return (m == Calendar.MARCH && d >= 25) || (m == Calendar.APRIL && d <= 10)
+    }
+
+    // Active seasonal theme: 0 = Default, 1 = Winter, 2 = New Year, 3 = Halloween, 4 = Valentine's Day, 5 = Sakura
     private fun activeTheme(): Int {
+        if (sakMode == 1) return 5
         if (valMode == 1) return 4
         if (hwMode == 1) return 3
         if (nyMode == 1) return 2
         if (winterMode == 1) return 1
+        if (sakMode == 0 && isSakuraSeason()) return 5
         if (valMode == 0 && isValentineSeason()) return 4
         if (hwMode == 0 && isHalloweenSeason()) return 3
         if (nyMode == 0 && isNewYearSeason()) return 2
@@ -4718,12 +6308,14 @@ class MainActivity : Activity() {
     private fun isNewYear(): Boolean = activeTheme() == 2
     private fun isHalloween(): Boolean = activeTheme() == 3
     private fun isValentine(): Boolean = activeTheme() == 4
+    private fun isSakura(): Boolean = activeTheme() == 5
 
     private fun wCard(): Int = when (activeTheme()) {
         1 -> 0xFF111622.toInt()
         2 -> 0xFF14111A.toInt()
         3 -> 0xFF131018.toInt()
         4 -> 0xFF170F13.toInt()
+        5 -> 0xFF12131D.toInt()
         else -> CARD
     }
     private fun wFolder(): Int = when (activeTheme()) {
@@ -4731,6 +6323,7 @@ class MainActivity : Activity() {
         2 -> 0xFF1C1724.toInt()
         3 -> 0xFF1B1523.toInt()
         4 -> 0xFF21141B.toInt()
+        5 -> 0xFF191A28.toInt()
         else -> 0xFF1A1A1E.toInt()
     }
     private fun wTxCard(): Int = when (activeTheme()) {
@@ -4738,6 +6331,7 @@ class MainActivity : Activity() {
         2 -> 0xFF120F17.toInt()
         3 -> 0xFF110E16.toInt()
         4 -> 0xFF140D11.toInt()
+        5 -> 0xFF10111A.toInt()
         else -> CARD
     }
     private fun wNavBg(): Int = when (activeTheme()) {
@@ -4745,6 +6339,7 @@ class MainActivity : Activity() {
         2 -> 0xFF0C0A11.toInt()
         3 -> 0xFF0C0910.toInt()
         4 -> 0xFF0E090C.toInt()
+        5 -> 0xFF0A0B12.toInt()
         else -> BG
     }
     private fun wGhost(): Int = when (activeTheme()) {
@@ -4752,6 +6347,7 @@ class MainActivity : Activity() {
         2 -> 0xFF3E3548.toInt()
         3 -> 0xFF3E304C.toInt()
         4 -> 0xFF4C303D.toInt()
+        5 -> 0xFF393349.toInt()
         else -> GHOST
     }
     private fun wKey(): Int = when (activeTheme()) {
@@ -4759,6 +6355,7 @@ class MainActivity : Activity() {
         2 -> 0xFF211C2A.toInt()
         3 -> 0xFF211A2B.toInt()
         4 -> 0xFF261920.toInt()
+        5 -> 0xFF1C1D2B.toInt()
         else -> KEY
     }
     private fun wPillSel(): Int = when (activeTheme()) {
@@ -4766,6 +6363,7 @@ class MainActivity : Activity() {
         2 -> 0xFF2B2238.toInt()
         3 -> 0xFF2E223D.toInt()
         4 -> 0xFF361F2A.toInt()
+        5 -> 0xFF28243A.toInt()
         else -> KEY
     }
     private fun wPillDim(): Int = when (activeTheme()) {
@@ -4773,6 +6371,7 @@ class MainActivity : Activity() {
         2 -> 0xFF1B1624.toInt()
         3 -> 0xFF1A1423.toInt()
         4 -> 0xFF1E1319.toInt()
+        5 -> 0xFF161724.toInt()
         else -> KEY
     }
     private fun wBadgeBg(): Int = when (activeTheme()) {
@@ -4780,6 +6379,7 @@ class MainActivity : Activity() {
         2 -> 0xFF282034.toInt()
         3 -> 0xFF281E36.toInt()
         4 -> 0xFF301C26.toInt()
+        5 -> 0xFF242236.toInt()
         else -> KEY
     }
     private fun wDarkFill(): Int = when (activeTheme()) {
@@ -4787,6 +6387,7 @@ class MainActivity : Activity() {
         2 -> 0xFF110E17.toInt()
         3 -> 0xFF100C16.toInt()
         4 -> 0xFF120B0F.toInt()
+        5 -> 0xFF0E0F18.toInt()
         else -> BG
     }
     private fun wDashedFill(): Int = when (activeTheme()) {
@@ -4794,6 +6395,7 @@ class MainActivity : Activity() {
         2 -> 0x660D0B12
         3 -> 0x660C0910
         4 -> 0x660E090C
+        5 -> 0x660A0B12
         else -> BG
     }
     private fun wScrim(): Int = when (activeTheme()) {
@@ -4801,6 +6403,7 @@ class MainActivity : Activity() {
         2 -> 0xDE0A0810.toInt()
         3 -> 0xDE09060E.toInt()
         4 -> 0xDE0C070A.toInt()
+        5 -> 0xDE080910.toInt()
         else -> 0xE6070708.toInt()
     }
 
@@ -4808,6 +6411,7 @@ class MainActivity : Activity() {
     private var nySky: NewYearSkyDrawable? = null
     private var hwSky: HalloweenSkyDrawable? = null
     private var valSky: ValentineSkyDrawable? = null
+    private var sakSky: SakuraSkyDrawable? = null
 
     private fun updateWinterChrome() {
         val th = activeTheme()
@@ -4815,6 +6419,7 @@ class MainActivity : Activity() {
         val ny = th == 2
         val hw = th == 3
         val vt = th == 4
+        val sk = th == 5
         frame?.let { f ->
             when (th) {
                 1 -> {
@@ -4866,6 +6471,21 @@ class MainActivity : Activity() {
                         valFront = vf
                     }
                 }
+                5 -> {
+                    val sky = sakSky ?: SakuraSkyDrawable().also { sakSky = it }
+                    if (f.background !== sky) f.background = sky
+                    if (sakBack == null) {
+                        val sb = SakuraFxView(false)
+                        f.addView(sb, 1, FrameLayout.LayoutParams(MATCH, MATCH))
+                        sakBack = sb
+                    }
+                    if (sakFront == null) {
+                        val sf = SakuraFxView(true)
+                        val idx = successFx?.let { f.indexOfChild(it) } ?: f.childCount
+                        f.addView(sf, idx.coerceAtLeast(0), FrameLayout.LayoutParams(MATCH, MATCH))
+                        sakFront = sf
+                    }
+                }
                 else -> f.setBackgroundColor(BG)
             }
         }
@@ -4876,6 +6496,7 @@ class MainActivity : Activity() {
                 2 -> 0xFF171128.toInt()
                 3 -> 0xFF150A22.toInt()
                 4 -> 0xFF1F0B15.toInt()
+                5 -> 0xFF12172E.toInt()
                 else -> BG
             }
             @Suppress("DEPRECATION")
@@ -4887,6 +6508,7 @@ class MainActivity : Activity() {
             2 -> { nyBack?.scrollShift = sy; nyFront?.scrollShift = sy }
             3 -> { hwBack?.scrollShift = sy; hwFront?.scrollShift = sy }
             4 -> { valBack?.scrollShift = sy; valFront?.scrollShift = sy }
+            5 -> { sakBack?.scrollShift = sy; sakFront?.scrollShift = sy }
         }
         snowBack?.setActive(win)
         snowFront?.setActive(win)
@@ -4896,6 +6518,8 @@ class MainActivity : Activity() {
         hwFront?.setActive(hw)
         valBack?.setActive(vt)
         valFront?.setActive(vt)
+        sakBack?.setActive(sk)
+        sakFront?.setActive(sk)
         fabBg?.setStroke(dp(4), wNavBg())
     }
 
@@ -4906,6 +6530,7 @@ class MainActivity : Activity() {
         2 -> LayerDrawable(arrayOf(base, NewYearOverlayDrawable(dp(18).toFloat(), false, frostAlpha, drawRim)))
         3 -> LayerDrawable(arrayOf(base, HalloweenOverlayDrawable(dp(18).toFloat(), false, frostAlpha, drawRim)))
         4 -> LayerDrawable(arrayOf(base, ValentineOverlayDrawable(dp(18).toFloat(), false, frostAlpha, drawRim)))
+        5 -> LayerDrawable(arrayOf(base, SakuraOverlayDrawable(dp(18).toFloat(), false, frostAlpha, drawRim)))
         else -> base
     }
 
@@ -4920,6 +6545,7 @@ class MainActivity : Activity() {
             2 -> LayerDrawable(arrayOf(base, NewYearOverlayDrawable(rad, topOnly = true, glintAlpha = 0.84f, drawRim = true)))
             3 -> LayerDrawable(arrayOf(base, HalloweenOverlayDrawable(rad, topOnly = true, webAlpha = 0.84f, drawRim = true)))
             4 -> LayerDrawable(arrayOf(base, ValentineOverlayDrawable(rad, topOnly = true, filAlpha = 0.84f, drawRim = true)))
+            5 -> LayerDrawable(arrayOf(base, SakuraOverlayDrawable(rad, topOnly = true, branchAlpha = 0.84f, drawRim = true)))
             else -> base
         }
     }
@@ -5005,6 +6631,7 @@ class MainActivity : Activity() {
                     2 -> intArrayOf(0xF2201A29.toInt(), 0xF2120E18.toInt())
                     3 -> intArrayOf(0xF21E1529.toInt(), 0xF2100C16.toInt())
                     4 -> intArrayOf(0xF225131B.toInt(), 0xF2130A0E.toInt())
+                    5 -> intArrayOf(0xF21A1B2A.toInt(), 0xF20F101A.toInt())
                     else -> intArrayOf(0xF21B1C22.toInt(), 0xF20F1014.toInt())
                 },
                 null,
@@ -5017,6 +6644,7 @@ class MainActivity : Activity() {
                     2 -> intArrayOf(0x4AFDE68A, 0x16B88B4A, 0x2AF5D08A)
                     3 -> intArrayOf(0x4AFB923C, 0x1C9333EA, 0x2AC084FC)
                     4 -> intArrayOf(0x4AFDA4AF, 0x1E9F1239, 0x2AF9C6D0)
+                    5 -> intArrayOf(0x4AFBCFE8, 0x1A818CF8, 0x2AFFB7C5)
                     else -> intArrayOf(0x40FFFFFF, 0x10FFFFFF, 0x22FFFFFF)
                 },
                 floatArrayOf(0f, 0.5f, 1f),
@@ -5307,6 +6935,8 @@ class MainActivity : Activity() {
     private var hwSpooky = false   // Haunted night mode ("Perili gece") for Halloween theme
     private var valMode = 0        // 0 = Auto (Feb 13 - Feb 15), 1 = On, 2 = Off
     private var valPetals = false  // Petal shower mode ("Gül yağmuru") for Valentine's Day theme
+    private var sakMode = 0        // 0 = Auto (Mar 25 - Apr 10), 1 = On, 2 = Off
+    private var sakStorm = false   // Sakura storm mode ("Sakura fırtınası") for Sakura theme
     private var cfgCorrupt = false // true when stored cfg couldn't be parsed: blocks all disk overwrites until restored/reset
     private var cfgRecovered = false // true once on startup if cfg was auto-repaired from cfg_bak
 
@@ -5566,6 +7196,10 @@ class MainActivity : Activity() {
         "Auto Feb 13 – Feb 15" to "13 – 15 Şub arası otomatik",
         "Petal shower" to "Gül yağmuru",
         "More falling petals & glowing hearts" to "Daha yoğun gül yaprakları ve ışıltılar",
+        "Sakura theme" to "Sakura teması",
+        "Auto Mar 25 – Apr 10" to "25 Mar – 10 Nis arası otomatik",
+        "Sakura storm" to "Sakura fırtınası",
+        "Denser petals & stronger spring breeze" to "Daha yoğun yapraklar ve bahar rüzgârı",
         "Auto" to "Oto",
         "On" to "Açık",
         "Off" to "Kapalı",
@@ -5620,6 +7254,8 @@ class MainActivity : Activity() {
     private var hwFront: HalloweenFxView? = null
     private var valBack: ValentineFxView? = null
     private var valFront: ValentineFxView? = null
+    private var sakBack: SakuraFxView? = null
+    private var sakFront: SakuraFxView? = null
     private var successFx: SuccessCheckView? = null
     private var pendingQuit = false
     private var sheet: View? = null
@@ -5699,6 +7335,8 @@ class MainActivity : Activity() {
         hwFront?.setActive(false)
         valBack?.setActive(false)
         valFront?.setActive(false)
+        sakBack?.setActive(false)
+        sakFront?.setActive(false)
         successFx?.stop()
         for (a in jig.values) a.pause()
     }
@@ -5978,7 +7616,9 @@ class MainActivity : Activity() {
             o.optInt("hwm", 0).coerceIn(0, 2),
             o.optBoolean("hws", false),
             o.optInt("vm", 0).coerceIn(0, 2),
-            o.optBoolean("vp", false)
+            o.optBoolean("vp", false),
+            o.optInt("skm", 0).coerceIn(0, 2),
+            o.optBoolean("sks", false)
         )
     }
 
@@ -5998,6 +7638,8 @@ class MainActivity : Activity() {
         hwSpooky = c.hwSpooky
         valMode = c.valMode
         valPetals = c.valPetals
+        sakMode = c.sakMode
+        sakStorm = c.sakStorm
         cats.clear(); cats.addAll(c.cats)
         invalidateAccs()
         invalidateCats()
@@ -6023,6 +7665,7 @@ class MainActivity : Activity() {
             .put("nid", nid).put("ac", autoClose).put("vib", vibrate).put("lang", lang)
             .put("wm", winterMode).put("sh", snowHeavy).put("nym", nyMode).put("nyb", nyBurst)
             .put("hwm", hwMode).put("hws", hwSpooky).put("vm", valMode).put("vp", valPetals)
+            .put("skm", sakMode).put("sks", sakStorm)
             .put("cv", 1).put("cats", catsJson())
     }
 
@@ -6926,6 +8569,7 @@ class MainActivity : Activity() {
             2 -> SmoothDrawable(0xFF221C2B.toInt(), 0xFF131019.toInt(), dp(18).toFloat())
             3 -> SmoothDrawable(0xFF211A2B.toInt(), 0xFF120E17.toInt(), dp(18).toFloat())
             4 -> SmoothDrawable(0xFF271720.toInt(), 0xFF150C11.toInt(), dp(18).toFloat())
+            5 -> SmoothDrawable(0xFF1E1E2E.toInt(), 0xFF11121B.toInt(), dp(18).toFloat())
             else -> SmoothDrawable(0xFF1B1B1E.toInt(), 0xFF111113.toInt(), dp(18).toFloat())
         },
         box(WHITE)
@@ -7411,6 +9055,10 @@ class MainActivity : Activity() {
                         valBack?.scrollShift = sy
                         valFront?.scrollShift = sy
                     }
+                    5 -> {
+                        sakBack?.scrollShift = sy
+                        sakFront?.scrollShift = sy
+                    }
                 }
             }
         }
@@ -7449,6 +9097,7 @@ class MainActivity : Activity() {
                     nySky?.invalidateSelf()
                     hwSky?.invalidateSelf()
                     valSky?.invalidateSelf()
+                    sakSky?.invalidateSelf()
                 }
                 if (sysChanged || imeChanged) {
                     applySheetInsets()
@@ -7539,6 +9188,7 @@ class MainActivity : Activity() {
             2 -> wrap.addView(NavNewYearTrimView(), lp(MATCH, dp(5)))
             3 -> wrap.addView(NavHalloweenMistView(), lp(MATCH, dp(8)))
             4 -> wrap.addView(NavValentineTrimView(), lp(MATCH, dp(6)))
+            5 -> wrap.addView(NavSakuraDriftView(), lp(MATCH, dp(6)))
             else -> wrap.addView(View(this).apply { setBackgroundColor(BORDER) }, lp(MATCH, dp(1)))
         }
         val bar = LinearLayout(this).apply {
@@ -7567,6 +9217,12 @@ class MainActivity : Activity() {
                     arrayOf(
                         GradientDrawable().apply { setColor(wNavBg()) },
                         ValentineOverlayDrawable(0f, topOnly = false, filAlpha = 0.46f, drawRim = false)
+                    )
+                )
+                5 -> background = LayerDrawable(
+                    arrayOf(
+                        GradientDrawable().apply { setColor(wNavBg()) },
+                        SakuraOverlayDrawable(0f, topOnly = false, branchAlpha = 0.46f, drawRim = false)
                     )
                 )
                 else -> setBackgroundColor(BG)
@@ -7734,7 +9390,8 @@ class MainActivity : Activity() {
                 1 -> snowflakeIcon(0xCCBEE0FF.toInt())
                 2 -> sparkleIcon(0xDCFDE68A.toInt())
                 3 -> pumpkinIcon(0xE8FB923C.toInt())
-                else -> heartIcon(0xECFB7185.toInt())
+                4 -> heartIcon(0xECFB7185.toInt())
+                else -> sakuraIcon(0xECFFB7C5.toInt())
             }
             lr.addView(ico, lp(dp(13), dp(13)).apply { setMargins(dp(6), dp(1), 0, 0) })
             col.addView(lr)
@@ -9248,7 +10905,8 @@ class MainActivity : Activity() {
                 1 -> snowflakeIcon(0xCCBEE0FF.toInt())
                 2 -> sparkleIcon(0xDCFDE68A.toInt())
                 3 -> pumpkinIcon(0xE8FB923C.toInt())
-                else -> heartIcon(0xECFB7185.toInt())
+                4 -> heartIcon(0xECFB7185.toInt())
+                else -> sakuraIcon(0xECFFB7C5.toInt())
             }
             lr.addView(ico, lp(dp(13), dp(13)).apply { setMargins(dp(6), dp(1), 0, 0) })
             col.addView(lr)
@@ -9342,6 +11000,10 @@ class MainActivity : Activity() {
             4 -> {
                 val base = s("Valentine's Day theme")
                 if (valPetals) "$base · ${s("Petal shower")}" else base
+            }
+            5 -> {
+                val base = s("Sakura theme")
+                if (sakStorm) "$base · ${s("Sakura storm")}" else base
             }
             else -> s("Default")
         }
@@ -9530,6 +11192,7 @@ class MainActivity : Activity() {
                     if (nyMode == 1) nyMode = 0
                     if (hwMode == 1) hwMode = 0
                     if (valMode == 1) valMode = 0
+                    if (sakMode == 1) sakMode = 0
                 }
                 saveCfg()
                 updateWinterChrome()
@@ -9613,6 +11276,7 @@ class MainActivity : Activity() {
                     if (winterMode == 1) winterMode = 0
                     if (hwMode == 1) hwMode = 0
                     if (valMode == 1) valMode = 0
+                    if (sakMode == 1) sakMode = 0
                 }
                 saveCfg()
                 updateWinterChrome()
@@ -9694,6 +11358,7 @@ class MainActivity : Activity() {
                     if (winterMode == 1) winterMode = 0
                     if (nyMode == 1) nyMode = 0
                     if (valMode == 1) valMode = 0
+                    if (sakMode == 1) sakMode = 0
                 }
                 saveCfg()
                 updateWinterChrome()
@@ -9775,6 +11440,7 @@ class MainActivity : Activity() {
                     if (winterMode == 1) winterMode = 0
                     if (nyMode == 1) nyMode = 0
                     if (hwMode == 1) hwMode = 0
+                    if (sakMode == 1) sakMode = 0
                 }
                 saveCfg()
                 updateWinterChrome()
@@ -9812,6 +11478,88 @@ class MainActivity : Activity() {
         valCard.addView(petalRow, lp(MATCH, WRAP))
 
         root.addView(valCard, lp(MATCH, WRAP).apply { setMargins(0, dp(12), 0, 0) })
+
+        // Sakura theme grouped card: 3-stop sliding switch + Sakura storm toggle
+        val sakCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = withWinterOverlay(box(wCard(), BORDER), frostAlpha = 0.42f, drawRim = true)
+        }
+
+        val sakRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(12), dp(14))
+        }
+        val sakCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val sakTitle = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        sakTitle.addView(sakuraIcon(if (isSakura()) 0xFFFFB7C5.toInt() else SUB), lp(dp(15), dp(15)).apply { setMargins(0, 0, dp(6), 0) })
+        sakTitle.addView(tv("Sakura theme", 15f, TEXT, true))
+        sakCol.addView(sakTitle)
+        sakCol.addView(tv("Auto Mar 25 – Apr 10", 11.5f, SUB).apply { setPadding(0, dp(2), dp(8), 0) })
+        sakRow.addView(sakCol, lp(0, WRAP, 1f))
+
+        val sakInitSlot = when (sakMode) {
+            1 -> 0
+            0 -> 1
+            else -> 2
+        }
+        val sakSlider = triSwitchCtl(
+            labels = arrayOf("On", "Auto", "Off"),
+            initialSlot = sakInitSlot,
+            slotColors = intArrayOf(0xFFFFB7C5.toInt(), ACCENT, 0xFF343844.toInt())
+        ) { slot ->
+            val newMode = when (slot) {
+                0 -> 1
+                1 -> 0
+                else -> 2
+            }
+            if (sakMode != newMode) {
+                sakMode = newMode
+                if (newMode == 1) {
+                    if (winterMode == 1) winterMode = 0
+                    if (nyMode == 1) nyMode = 0
+                    if (hwMode == 1) hwMode = 0
+                    if (valMode == 1) valMode = 0
+                }
+                saveCfg()
+                updateWinterChrome()
+                shownKey = -1
+                render()
+            }
+        }
+        sakRow.addView(sakSlider, lp(dp(156), dp(34)))
+        sakCard.addView(sakRow, lp(MATCH, WRAP))
+
+        sakCard.addView(
+            View(this).apply { setBackgroundColor(0x18FFFFFF) },
+            lp(MATCH, dp(1)).apply { setMargins(dp(16), 0, dp(16), 0) }
+        )
+
+        val stormRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            alpha = if (isSakura()) 1f else 0.55f
+        }
+        val stormCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        stormCol.addView(tv("Sakura storm", 14.5f, TEXT))
+        stormCol.addView(tv("Denser petals & stronger spring breeze", 11.5f, SUB).apply { setPadding(0, dp(2), dp(8), 0) })
+        stormRow.addView(stormCol, lp(0, WRAP, 1f))
+        stormRow.addView(
+            toggle(sakStorm) { on ->
+                sakStorm = on
+                saveCfg()
+                sakBack?.invalidate()
+                sakFront?.invalidate()
+            },
+            lp(dp(50), dp(28))
+        )
+        sakCard.addView(stormRow, lp(MATCH, WRAP))
+
+        root.addView(sakCard, lp(MATCH, WRAP).apply { setMargins(0, dp(12), 0, 0) })
         return root
     }
 
