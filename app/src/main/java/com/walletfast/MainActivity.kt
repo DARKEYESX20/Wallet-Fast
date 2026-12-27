@@ -110,7 +110,7 @@ class MainActivity : Activity() {
         val accs: List<Acc>, val tpls: List<Tpl>, val active: Int,
         val nid: Int, val autoClose: Boolean, val vibrate: Boolean, val lang: String,
         val cats: List<Cat>, val winterMode: Int = 0, val migrated: Boolean = false,
-        val snowHeavy: Boolean = false
+        val snowHeavy: Boolean = false, val nyMode: Int = 0, val nyBurst: Boolean = false
     )
 
     // a parsed backup file, checked and ready to be applied
@@ -1464,6 +1464,995 @@ class MainActivity : Activity() {
         override fun onDraw(c: Canvas) = c.drawPath(path, p)
     }
 
+    // ---------- New Year's Eve theme engine (Midnight Champagne, Fireworks & Metallic Confetti, 0 alloc onDraw, API 26+) ----------
+
+    // Pre-rounded top-right champagne-gold corner glow & diamond starlight glints (DST_IN -> 0 clipPath on draw)
+    private object NewYearGlintAtlas {
+        private var cachedD = -1f
+        private val byRad = HashMap<Int, Bitmap>()
+
+        fun corner(d: Float, radiusPx: Float): Bitmap {
+            if (cachedD != d) {
+                cachedD = d
+                byRad.clear()
+            }
+            val key = Math.round(radiusPx).coerceAtLeast(0)
+            byRad[key]?.let { if (!it.isRecycled) return it }
+
+            val w = (104f * d).toInt().coerceIn(96, 360)
+            val h = (48f * d).toInt().coerceIn(48, 176)
+            val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            val wf = w.toFloat()
+            val hf = h.toFloat()
+
+            // 1. Soft champagne-gold corner bloom hugging the top-right curve
+            c.save()
+            c.scale(1.45f, 0.80f, wf * 0.94f, hf * 0.08f)
+            p.shader = RadialGradient(
+                wf * 0.94f, hf * 0.08f, wf * 0.62f,
+                intArrayOf(0x30FDE68A, 0x16E2B055, 0x06B47B32, 0x00000000),
+                floatArrayOf(0f, 0.36f, 0.72f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(wf * 0.94f, hf * 0.08f, wf * 0.62f, p)
+            c.restore()
+
+            // 2. Whisper-subtle rose-gold secondary warmth
+            c.save()
+            c.scale(1.30f, 0.70f, wf * 0.66f, hf * 0.02f)
+            p.shader = RadialGradient(
+                wf * 0.66f, hf * 0.02f, wf * 0.36f,
+                intArrayOf(0x16F9A8D4, 0x06D4829E, 0x00000000),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(wf * 0.66f, hf * 0.02f, wf * 0.36f, p)
+            c.restore()
+
+            // 3. Delicate 4-point jewelry starlight glints + fine gold dust
+            p.shader = null
+            fun drawGlint(gx: Float, gy: Float, r: Float, alpha: Int, col: Int = 0xFFF5CC) {
+                p.color = ((alpha * 0.34f).toInt() shl 24) or col
+                c.drawCircle(gx, gy, r * 0.55f, p)
+                val path = Path().apply {
+                    moveTo(gx, gy - r)
+                    quadTo(gx, gy, gx + r, gy)
+                    quadTo(gx, gy, gx, gy + r)
+                    quadTo(gx, gy, gx - r, gy)
+                    quadTo(gx, gy, gx, gy - r)
+                    close()
+                }
+                p.color = (alpha shl 24) or col
+                c.drawPath(path, p)
+            }
+            drawGlint(wf - 13f * d, 11f * d, 4.4f * d, 210, 0xFFF8DF)
+            drawGlint(wf - 27f * d, 19f * d, 2.7f * d, 155, 0xFDE68A)
+            drawGlint(wf - 9f * d, 25f * d, 2.2f * d, 130, 0xFBCFE8)
+
+            val rnd = java.util.Random(20270101L)
+            for (i in 0 until 14) {
+                val u = rnd.nextFloat() * rnd.nextFloat()
+                val v = rnd.nextFloat() * rnd.nextFloat()
+                val px = wf - u * wf * 0.85f
+                val py = v * hf * 0.84f
+                val al = ((1f - (u + v) * 0.55f) * 145f).toInt().coerceIn(20, 150)
+                p.color = (al shl 24) or if (i % 3 == 0) 0xFFF8DF else 0xFDE68A
+                c.drawCircle(px, py, (0.45f + rnd.nextFloat() * 0.70f) * d, p)
+            }
+
+            if (key > 0) {
+                val r = Math.min(key.toFloat(), Math.min(wf * 0.9f, hf * 0.9f))
+                val mask = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val mc = Canvas(mask)
+                val mp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
+                mc.drawRoundRect(RectF(-r * 2f, 0f, wf, hf + r * 2f), r, r, mp)
+                val xfer = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                }
+                c.drawBitmap(mask, 0f, 0f, xfer)
+                mask.recycle()
+            }
+            byRad[key] = b
+            return b
+        }
+    }
+
+    // Pre-baked tiny GPU firework ember, diamond star & metallic foil confetti sprites (<26 KB total RAM, 0 alloc onDraw)
+    private object NewYearSpriteAtlas {
+        var emberGold: Bitmap? = null
+        var emberRose: Bitmap? = null
+        var emberPearl: Bitmap? = null
+        var emberViolet: Bitmap? = null
+        var emberMint: Bitmap? = null
+        var spark4: Bitmap? = null
+        var goldBokeh: Bitmap? = null
+        var roseBokeh: Bitmap? = null
+        var foilGold: Bitmap? = null
+        var foilRose: Bitmap? = null
+        var foilSilver: Bitmap? = null
+
+        private fun bakeEmber(midRgb: Int, outerRgb: Int): Bitmap {
+            val s = 18
+            val b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            val cx = s * 0.5f
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.shader = RadialGradient(
+                cx, cx, cx,
+                intArrayOf(0xFFFFFFFF.toInt(), (0xEC shl 24) or midRgb, (0x66 shl 24) or outerRgb, outerRgb),
+                floatArrayOf(0f, 0.28f, 0.64f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(cx, cx, cx, p)
+            return b
+        }
+
+        private fun bakeBokeh(coreRgb: Int, edgeRgb: Int): Bitmap {
+            val s = 24
+            val b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            val cx = s * 0.5f
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.shader = RadialGradient(
+                cx, cx, cx,
+                intArrayOf((0x96 shl 24) or coreRgb, (0x54 shl 24) or coreRgb, (0x18 shl 24) or edgeRgb, edgeRgb),
+                floatArrayOf(0f, 0.44f, 0.78f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(cx, cx, cx, p)
+            return b
+        }
+
+        private fun bakeFoil(darkCol: Int, brightCol: Int, hiCol: Int): Bitmap {
+            val w = 18
+            val h = 10
+            val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.shader = LinearGradient(
+                0f, 0f, w.toFloat(), h.toFloat(),
+                intArrayOf(darkCol, brightCol, hiCol, brightCol, darkCol),
+                floatArrayOf(0f, 0.30f, 0.52f, 0.76f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawRoundRect(RectF(1f, 1.2f, w - 1f, h - 1.2f), 2.4f, 2.4f, p)
+            return b
+        }
+
+        fun ensure() {
+            if (emberGold != null) return
+            emberGold = bakeEmber(0xFFE49E, 0xF59E0B)
+            emberRose = bakeEmber(0xFFBFD3, 0xEC4899)
+            emberPearl = bakeEmber(0xE8F4FF, 0x60A5FA)
+            emberViolet = bakeEmber(0xDFC4FF, 0xA855F7)
+            emberMint = bakeEmber(0x9EF5D0, 0x10B981)
+
+            // Crisp 4-point diamond starlight sprite (28px)
+            run {
+                val s = 28
+                val b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+                val c = Canvas(b)
+                val cx = s * 0.5f
+                val p = Paint(Paint.ANTI_ALIAS_FLAG)
+                p.shader = RadialGradient(
+                    cx, cx, cx * 0.75f,
+                    intArrayOf(0x88FFF4CC.toInt(), 0x26FDE68A, 0x00FDE68A),
+                    floatArrayOf(0f, 0.48f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                c.drawCircle(cx, cx, cx * 0.75f, p)
+                p.shader = null
+                p.color = 0xFFFFFAEB.toInt()
+                val r = cx * 0.92f
+                val path = Path().apply {
+                    moveTo(cx, cx - r)
+                    quadTo(cx, cx, cx + r, cx)
+                    quadTo(cx, cx, cx, cx + r)
+                    quadTo(cx, cx, cx - r, cx)
+                    quadTo(cx, cx, cx, cx - r)
+                    close()
+                }
+                c.drawPath(path, p)
+                spark4 = b
+            }
+
+            goldBokeh = bakeBokeh(0xFDE68A, 0xD97706)
+            roseBokeh = bakeBokeh(0xFBCFE8, 0xDB2777)
+
+            foilGold = bakeFoil(0xFFB47824.toInt(), 0xFFF3C669.toInt(), 0xFFFFF8DC.toInt())
+            foilRose = bakeFoil(0xFFB85D7A.toInt(), 0xFFF5A7BE.toInt(), 0xFFFFECF2.toInt())
+            foilSilver = bakeFoil(0xFF8C97AB.toInt(), 0xFFD9E2F2.toInt(), 0xFFFFFFFF.toInt())
+        }
+    }
+
+    // Draws pre-rounded champagne-gold glints, warm gold glass bezel and top-edge specular sheen with ZERO Canvas.clipPath() (0 alloc)
+    private inner class NewYearOverlayDrawable(
+        private val radius: Float,
+        private val topOnly: Boolean = false,
+        private val glintAlpha: Float = 0.85f,
+        private val drawRim: Boolean = true
+    ) : Drawable() {
+        private val rimPath = Path()
+        private val rimRect = RectF()
+        private val dst1 = RectF()
+        private val dst2 = RectF()
+        private val bmpP = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val sheenP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val a1 = (glintAlpha * 255f).toInt().coerceIn(0, 255)
+        private val a2 = (glintAlpha * (if (topOnly) 0.50f else 0.56f) * 255f).toInt().coerceIn(0, 255)
+        private var cachedGlint: Bitmap? = null
+        private var sheenX1 = 0f
+        private var sheenX2 = 0f
+        private var sheenY = 0f
+        private var lastW = -1
+        private var lastH = -1
+
+        private fun rebuild(w: Float, h: Float) {
+            val d = resources.displayMetrics.density
+            if (glintAlpha > 0.01f) {
+                val glint = NewYearGlintAtlas.corner(d, radius)
+                cachedGlint = glint
+                val gw = Math.min(glint.width.toFloat(), w * 0.72f)
+                val gh = Math.min(glint.height.toFloat(), h * 0.95f)
+                dst1.set(w - gw, 0f, w, gh)
+                dst2.set(-gw, 0f, 0f, gh)
+            }
+            if (drawRim) {
+                rimP.strokeWidth = 0.95f * d
+                rimP.shader = LinearGradient(
+                    0f, 0f, 0f, h,
+                    intArrayOf(0x42FDE68A, 0x14B88B4A, 0x24F5D08A),
+                    floatArrayOf(0f, 0.52f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                val ins = rimP.strokeWidth * 0.5f
+                rimRect.set(ins, ins, w - ins, h - ins)
+                if (topOnly) {
+                    rimPath.reset()
+                    rimPath.addRoundRect(rimRect, floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f), Path.Direction.CW)
+                }
+                val pad = Math.min(radius + 4f * d, w * 0.25f)
+                sheenX1 = pad
+                sheenX2 = w - pad
+                sheenY = 1.0f * d
+                sheenP.strokeWidth = 0.85f * d
+                sheenP.shader = LinearGradient(
+                    sheenX1, 0f, sheenX2, 0f,
+                    intArrayOf(0x00FFFFFF, 0x3AFDE68A, 0x54FFF8DF, 0x2AF5D08A, 0x00FFFFFF),
+                    floatArrayOf(0f, 0.28f, 0.52f, 0.78f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+        }
+
+        override fun draw(c: Canvas) {
+            val w = bounds.width().toFloat()
+            val h = bounds.height().toFloat()
+            if (w <= 0f || h <= 0f) return
+            if (bounds.width() != lastW || bounds.height() != lastH) {
+                lastW = bounds.width()
+                lastH = bounds.height()
+                rebuild(w, h)
+            }
+            c.save()
+            c.translate(bounds.left.toFloat(), bounds.top.toFloat())
+            if (glintAlpha > 0.01f) {
+                val glint = cachedGlint ?: NewYearGlintAtlas.corner(resources.displayMetrics.density, radius).also { cachedGlint = it }
+                bmpP.alpha = a1
+                c.drawBitmap(glint, null, dst1, bmpP)
+                if (topOnly) {
+                    c.save()
+                    c.scale(-1f, 1f, w * 0.5f, 0f)
+                    bmpP.alpha = a2
+                    c.drawBitmap(glint, null, dst1, bmpP)
+                    c.restore()
+                } else {
+                    c.save()
+                    c.translate(0f, h)
+                    c.scale(-1f, -1f)
+                    bmpP.alpha = a2
+                    c.drawBitmap(glint, null, dst2, bmpP)
+                    c.restore()
+                }
+            }
+            if (drawRim) {
+                if (topOnly) c.drawPath(rimPath, rimP)
+                else c.drawRoundRect(rimRect, radius, radius, rimP)
+                if (sheenX2 > sheenX1 + 8f) c.drawLine(sheenX1, sheenY, sheenX2, sheenY, sheenP)
+            }
+            c.restore()
+        }
+
+        override fun setAlpha(a: Int) {}
+        override fun setColorFilter(cf: ColorFilter?) {}
+
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    // Sleek champagne-gold hairline crest crowning the bottom navigation bar (precomputed, 0 alloc onDraw)
+    private inner class NavNewYearTrimView : View(this@MainActivity) {
+        private val glowP = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val lineP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val starP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE6FFF6D6.toInt() }
+        private val starPaths = Path()
+        private var lineY = 0f
+
+        init {
+            isClickable = false
+            isFocusable = false
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w <= 0 || h <= 0) return
+            val d = resources.displayMetrics.density
+            val wf = w.toFloat()
+            val hf = h.toFloat()
+            lineY = hf - 1.2f * d
+            glowP.shader = LinearGradient(
+                0f, 0f, 0f, hf,
+                intArrayOf(0x00FDE68A, 0x1AFDE68A, 0x30F5C96B),
+                floatArrayOf(0f, 0.62f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            lineP.strokeWidth = 1.05f * d
+            lineP.shader = LinearGradient(
+                0f, 0f, wf, 0f,
+                intArrayOf(0x16F5C96B, 0x62FDE68A, 0x98FFF8DC.toInt(), 0x62FDE68A, 0x16F5C96B),
+                floatArrayOf(0f, 0.26f, 0.50f, 0.74f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            starPaths.reset()
+            val xs = floatArrayOf(wf * 0.16f, wf * 0.84f)
+            val r = 2.6f * d
+            for (sx in xs) {
+                val sy = lineY
+                starPaths.moveTo(sx, sy - r)
+                starPaths.quadTo(sx, sy, sx + r, sy)
+                starPaths.quadTo(sx, sy, sx, sy + r)
+                starPaths.quadTo(sx, sy, sx - r, sy)
+                starPaths.quadTo(sx, sy, sx, sy - r)
+                starPaths.close()
+            }
+        }
+
+        override fun onDraw(c: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            c.drawRect(0f, 0f, w, h, glowP)
+            c.drawLine(0f, lineY, w, lineY, lineP)
+            c.drawPath(starPaths, starP)
+        }
+    }
+
+    // Pre-baked TPDF-dithered midnight velvet & champagne celebration sky (1 GPU blit, 0 OLED banding, 0 per-frame shader cost)
+    private inner class NewYearSkyDrawable : Drawable() {
+        private val bgP = Paint().apply { color = BG }
+        private val bmpP = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val dst = RectF()
+        private var cachedSky: Bitmap? = null
+        private var skyH = 0f
+        private var lastW = -1
+        private var lastH = -1
+        private var lastTop = -1
+
+        private fun bakeSky(vw: Int, sh: Float) {
+            val bw = Math.min(vw, 440).coerceAtLeast(160)
+            val bh = ((sh / vw.coerceAtLeast(1)) * bw).toInt().coerceIn(100, 380)
+            val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            val wf = bw.toFloat()
+            val hf = bh.toFloat()
+
+            // 1. Deep velvet midnight plum-indigo zenith -> pure OLED dark base
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.shader = LinearGradient(
+                0f, 0f, 0f, hf,
+                intArrayOf(0xFF171128.toInt(), 0xFF100C1C.toInt(), 0xFF0A0810.toInt(), BG),
+                floatArrayOf(0f, 0.36f, 0.74f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawRect(0f, 0f, wf, hf, p)
+
+            // 2. Warm champagne-gold celebration horizon wash in upper-right sky
+            c.save()
+            c.scale(1.38f, 0.76f, wf * 0.82f, hf * 0.16f)
+            p.shader = RadialGradient(
+                wf * 0.82f, hf * 0.16f, wf * 0.66f,
+                intArrayOf(0x2EF5C96B, 0x15C68938, 0x00482A10),
+                floatArrayOf(0f, 0.46f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(wf * 0.82f, hf * 0.16f, wf * 0.66f, p)
+            c.restore()
+
+            // 3. Restrained royal amethyst-rose celebration glow in upper-left sky
+            c.save()
+            c.rotate(-9f, wf * 0.28f, hf * 0.22f)
+            c.scale(1.75f, 0.50f, wf * 0.28f, hf * 0.22f)
+            p.shader = RadialGradient(
+                wf * 0.28f, hf * 0.22f, wf * 0.48f,
+                intArrayOf(0x1EC874D6, 0x0F9B4E8A, 0x00341838),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(wf * 0.28f, hf * 0.22f, wf * 0.48f, p)
+            c.restore()
+
+            // 4. Fine 1-LSB TPDF dither for band-free OLED dark gradients
+            val px = IntArray(bw * bh)
+            bmp.getPixels(px, 0, bw, 0, 0, bw, bh)
+            var seed = 0x2027CAFE
+            for (i in px.indices) {
+                seed = seed * 1664525 + 1013904223
+                val t1 = ((seed ushr 16) and 0xFF)
+                seed = seed * 1664525 + 1013904223
+                val t2 = ((seed ushr 16) and 0xFF)
+                val dth = (t1 - t2) shr 8
+                if (dth != 0) {
+                    val col = px[i]
+                    val r = ((col ushr 16) and 0xFF) + dth
+                    val g = ((col ushr 8) and 0xFF) + dth
+                    val b = (col and 0xFF) + dth
+                    px[i] = (0xFF shl 24) or
+                            (r.coerceIn(0, 255) shl 16) or
+                            (g.coerceIn(0, 255) shl 8) or
+                            b.coerceIn(0, 255)
+                }
+            }
+            bmp.setPixels(px, 0, bw, 0, 0, bw, bh)
+            cachedSky?.recycle()
+            cachedSky = bmp
+        }
+
+        override fun draw(c: Canvas) {
+            val w = bounds.width()
+            val h = bounds.height()
+            if (w <= 0 || h <= 0) return
+            if (w != lastW || h != lastH || insetTop != lastTop) {
+                lastW = w
+                lastH = h
+                lastTop = insetTop
+                skyH = Math.min(h.toFloat(), 320f * resources.displayMetrics.density + insetTop)
+                bakeSky(w, skyH)
+                dst.set(bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), bounds.top + skyH)
+            }
+            c.drawRect(bounds, bgP)
+            cachedSky?.let { if (!it.isRecycled) c.drawBitmap(it, null, dst, bmpP) }
+        }
+
+        override fun setAlpha(a: Int) {}
+        override fun setColorFilter(cf: ColorFilter?) {}
+
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun getOpacity(): Int = PixelFormat.OPAQUE
+    }
+
+    // Ultra-lightweight New Year's Eve renderer: multi-stage willow/chrysanthemum fireworks + 3D metallic foil confetti + champagne bokeh (0 alloc, 0 trig in hot loop)
+    private inner class NewYearFxView(private val fg: Boolean) : View(this@MainActivity) {
+        private val maxBursts = if (fg) 0 else 6
+        private val normalBursts = if (fg) 0 else 3
+        private val sparksPerBurst = 22
+        private val maxConf = if (fg) 12 else 50
+        private val normalConf = if (fg) 6 else 22
+        private val starCount = if (fg) 0 else 18
+
+        // Firework burst slots (allocated only for back layer)
+        private val bState = IntArray(maxBursts)      // 0 = waiting, 1 = launching rocket, 2 = blooming & cascading
+        private val bTimer = FloatArray(maxBursts)
+        private val bDur = FloatArray(maxBursts)
+        private val bPal = IntArray(maxBursts)        // 0 = champagne gold, 1 = rose gold, 2 = pearl ice, 3 = amethyst gold, 4 = emerald gold
+        private val bStartX = FloatArray(maxBursts)
+        private val bStartY = FloatArray(maxBursts)
+        private val bTargetX = FloatArray(maxBursts)
+        private val bTargetY = FloatArray(maxBursts)
+        private val bCurX = FloatArray(maxBursts)
+        private val bCurY = FloatArray(maxBursts)
+        private val bPrevX = FloatArray(maxBursts)
+        private val bPrevY = FloatArray(maxBursts)
+        private val bScale = FloatArray(maxBursts)
+
+        // Flat spark pool (maxBursts * sparksPerBurst)
+        private val eX = FloatArray(maxBursts * sparksPerBurst)
+        private val eY = FloatArray(maxBursts * sparksPerBurst)
+        private val eVx = FloatArray(maxBursts * sparksPerBurst)
+        private val eVy = FloatArray(maxBursts * sparksPerBurst)
+        private val eSz = FloatArray(maxBursts * sparksPerBurst)
+        private val eDrag = FloatArray(maxBursts * sparksPerBurst)
+        private val eGrav = FloatArray(maxBursts * sparksPerBurst)
+        private val eSprite = IntArray(maxBursts * sparksPerBurst)
+        private val eTwinkle = FloatArray(maxBursts * sparksPerBurst)
+
+        // Confetti & champagne bubbles / foreground bokeh
+        private val cX = FloatArray(maxConf)
+        private val cY = FloatArray(maxConf)
+        private val cVy = FloatArray(maxConf)
+        private val cSwayAmp = FloatArray(maxConf)
+        private val cSwaySpd = FloatArray(maxConf)
+        private val cPhase = FloatArray(maxConf)
+        private val cRot = FloatArray(maxConf)
+        private val cRotSpd = FloatArray(maxConf)
+        private val cFlip = FloatArray(maxConf)
+        private val cFlipSpd = FloatArray(maxConf)
+        private val cSz = FloatArray(maxConf)
+        private val cKind = IntArray(maxConf) // Back: 0=gold foil, 1=rose foil, 2=silver foil, 3=rising gold bubble | Fg: 0=gold bokeh, 1=rose bokeh, 2=spark4
+        private val cAlpha = FloatArray(maxConf)
+
+        // Upper-sky diamond stars
+        private val stX = FloatArray(starCount)
+        private val stY = FloatArray(starCount)
+        private val stSz = FloatArray(starCount)
+        private val stPhase = FloatArray(starCount)
+        private val stSpd = FloatArray(starCount)
+        private val stGold = BooleanArray(starCount)
+
+        private val spriteP = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val trailP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val starP = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val dst = RectF()
+        private var inited = false
+        private var running = false
+        private var lastMs = 0L
+        private var elapsed = 0f
+        private var rngState = if (fg) 0x51A79B1D else 0x20270101
+        var scrollShift = 0f
+
+        init {
+            isClickable = false
+            isFocusable = false
+            visibility = View.GONE
+        }
+
+        private fun nextRand(): Float {
+            rngState = rngState * 1664525 + 1013904223
+            return ((rngState ushr 8) and 0xFFFFFF) / 16777216f
+        }
+
+        private fun activeBursts(): Int = if (nyBurst) maxBursts else normalBursts
+        private fun activeConf(): Int = if (nyBurst) maxConf else normalConf
+
+        private fun palRgb(spIdx: Int): Int = when (spIdx) {
+            0 -> 0xFDE68A
+            1 -> 0xFBCFE8
+            2 -> 0xDCEEFF
+            3 -> 0xDFC4FF
+            else -> 0x86EFAC
+        }
+
+        private fun spriteByIdx(spIdx: Int): Bitmap? = when (spIdx) {
+            0 -> NewYearSpriteAtlas.emberGold
+            1 -> NewYearSpriteAtlas.emberRose
+            2 -> NewYearSpriteAtlas.emberPearl
+            3 -> NewYearSpriteAtlas.emberViolet
+            else -> NewYearSpriteAtlas.emberMint
+        }
+
+        private fun launchBurst(bi: Int, w: Float, h: Float) {
+            val d = resources.displayMetrics.density
+            val topBase = insetTop.toFloat() + 18f * d
+            val skySpan = Math.min(h * 0.36f, 240f * d)
+            val tx = w * (0.12f + nextRand() * 0.76f)
+            val ty = topBase + skySpan * (0.12f + nextRand() * 0.72f)
+            bTargetX[bi] = tx
+            bTargetY[bi] = ty
+            bStartX[bi] = (tx + (nextRand() - 0.5f) * 58f * d).coerceIn(w * 0.08f, w * 0.92f)
+            bStartY[bi] = ty + (135f + nextRand() * 85f) * d
+            bCurX[bi] = bStartX[bi]
+            bCurY[bi] = bStartY[bi]
+            bPrevX[bi] = bStartX[bi]
+            bPrevY[bi] = bStartY[bi]
+            bPal[bi] = ((bi + (nextRand() * 5f).toInt()) % 5 + 5) % 5
+            bScale[bi] = 0.82f + nextRand() * 0.42f
+            bState[bi] = 1
+            bTimer[bi] = 0f
+            bDur[bi] = 0.40f + nextRand() * 0.16f
+        }
+
+        private fun detonateBurst(bi: Int) {
+            val d = resources.displayMetrics.density
+            val cx = bTargetX[bi]
+            val cy = bTargetY[bi]
+            val pal = bPal[bi]
+            val innerPal = when (pal) {
+                0 -> 2 // Gold outer -> Pearl core
+                1 -> 0 // Rose outer -> Gold core
+                2 -> 0 // Pearl outer -> Gold core
+                3 -> 0 // Violet outer -> Gold core
+                else -> 0 // Emerald outer -> Gold core
+            }
+            val sc = bScale[bi]
+            val baseSpd = (78f + nextRand() * 30f) * d * sc
+            val off = bi * sparksPerBurst
+            val outerN = 14
+            val innerN = sparksPerBurst - outerN
+
+            // Outer chrysanthemum / willow ring
+            for (j in 0 until outerN) {
+                val k = off + j
+                val angle = (j.toFloat() / outerN) * 6.283185f + (nextRand() - 0.5f) * 0.24f
+                val spd = baseSpd * (0.86f + nextRand() * 0.28f)
+                eX[k] = cx
+                eY[k] = cy
+                eVx[k] = fastSin(angle + 1.570796f) * spd
+                eVy[k] = fastSin(angle) * spd
+                eSz[k] = (4.6f + nextRand() * 2.4f) * d
+                eDrag[k] = 1.65f + nextRand() * 0.45f
+                eGrav[k] = (34f + nextRand() * 14f) * d
+                eSprite[k] = pal
+                eTwinkle[k] = nextRand() * 6.283f
+            }
+            // Inner contrasting core ring
+            for (j in 0 until innerN) {
+                val k = off + outerN + j
+                val angle = (j.toFloat() / innerN) * 6.283185f + 0.35f + (nextRand() - 0.5f) * 0.30f
+                val spd = baseSpd * (0.42f + nextRand() * 0.18f)
+                eX[k] = cx
+                eY[k] = cy
+                eVx[k] = fastSin(angle + 1.570796f) * spd
+                eVy[k] = fastSin(angle) * spd
+                eSz[k] = (3.8f + nextRand() * 1.8f) * d
+                eDrag[k] = 1.95f + nextRand() * 0.35f
+                eGrav[k] = (26f + nextRand() * 10f) * d
+                eSprite[k] = innerPal
+                eTwinkle[k] = nextRand() * 6.283f
+            }
+            bState[bi] = 2
+            bTimer[bi] = 0f
+            bDur[bi] = 1.75f + nextRand() * 0.55f
+        }
+
+        private fun seedParticles(w: Int, h: Int) {
+            val d = resources.displayMetrics.density
+            NewYearSpriteAtlas.ensure()
+            for (i in 0 until maxBursts) {
+                bState[i] = 0
+                bTimer[i] = 0f
+                // Immediate graceful stagger on opening so user sees celebration right away
+                bDur[i] = when (i) {
+                    0 -> 0.18f
+                    1 -> 0.95f
+                    2 -> 1.85f
+                    else -> 0.55f + (i - 2) * 0.55f
+                }
+            }
+            for (i in 0 until maxConf) {
+                cX[i] = nextRand() * w
+                cY[i] = nextRand() * h
+                cPhase[i] = nextRand() * 6.283f
+                cRot[i] = nextRand() * 360f
+                cFlip[i] = nextRand() * 6.283f
+                if (fg) {
+                    val kv = if (i % 4 == 0) 2 else i % 2
+                    cKind[i] = kv
+                    cSz[i] = if (kv == 2) (6.5f + nextRand() * 4.5f) * d else (10.5f + nextRand() * 6.5f) * d
+                    cVy[i] = (if (kv == 2) -9f else 11f + nextRand() * 10f) * d
+                    cSwayAmp[i] = (8f + nextRand() * 12f) * d
+                    cSwaySpd[i] = 0.45f + nextRand() * 0.45f
+                    cRotSpd[i] = 0f
+                    cFlipSpd[i] = 0f
+                    cAlpha[i] = if (kv == 2) 0.16f + nextRand() * 0.16f else 0.10f + nextRand() * 0.11f
+                } else {
+                    val kv = if (i % 5 == 0) 3 else i % 3
+                    cKind[i] = kv
+                    if (kv == 3) {
+                        // Rising warm champagne effervescence bubble
+                        cSz[i] = (2.2f + nextRand() * 2.0f) * d
+                        cVy[i] = -(14f + nextRand() * 14f) * d
+                        cSwayAmp[i] = (5f + nextRand() * 7f) * d
+                        cSwaySpd[i] = 0.65f + nextRand() * 0.55f
+                        cRotSpd[i] = 0f
+                        cFlipSpd[i] = 0f
+                        cAlpha[i] = 0.28f + nextRand() * 0.30f
+                    } else {
+                        // Slowly tumbling metallic foil confetti ribbon
+                        cSz[i] = (5.4f + nextRand() * 3.4f) * d
+                        cVy[i] = (14f + nextRand() * 14f) * d
+                        cSwayAmp[i] = (9f + nextRand() * 12f) * d
+                        cSwaySpd[i] = 0.55f + nextRand() * 0.55f
+                        cRotSpd[i] = (if (nextRand() > 0.5f) 1f else -1f) * (24f + nextRand() * 48f)
+                        cFlipSpd[i] = 1.6f + nextRand() * 2.4f
+                        cAlpha[i] = 0.42f + nextRand() * 0.34f
+                    }
+                }
+            }
+            for (i in 0 until starCount) {
+                stX[i] = nextRand() * w
+                stY[i] = insetTop.toFloat() + nextRand() * Math.min(h * 0.34f, 250f * d)
+                stSz[i] = if (i % 4 == 0) (5.4f + nextRand() * 3.4f) * d else (0.70f + nextRand() * 0.75f) * d
+                stPhase[i] = nextRand() * 6.283f
+                stSpd[i] = 0.75f + nextRand() * 1.25f
+                stGold[i] = i % 3 != 0
+            }
+            inited = true
+        }
+
+        private val ticker = object : Runnable {
+            override fun run() {
+                if (!running) return
+                val now = SystemClock.uptimeMillis()
+                val diff = now - lastMs
+                if (diff < 12L) {
+                    postOnAnimation(this)
+                    return
+                }
+                val dt = (diff / 1000f).coerceIn(0.001f, 0.05f)
+                lastMs = now
+                elapsed += dt
+                if (elapsed > 3600f) elapsed -= 3600f
+                val w = width.toFloat()
+                val h = height.toFloat()
+                if (inited && w > 0f && h > 0f) {
+                    val show = nyBurst
+                    // 1. Update fireworks (back layer only)
+                    if (!fg) {
+                        val bCnt = activeBursts()
+                        for (bi in 0 until bCnt) {
+                            bTimer[bi] += dt
+                            when (bState[bi]) {
+                                0 -> if (bTimer[bi] >= bDur[bi]) launchBurst(bi, w, h)
+                                1 -> {
+                                    val u = (bTimer[bi] / bDur[bi]).coerceIn(0f, 1f)
+                                    val inv = 1f - u
+                                    val easeU = 1f - inv * inv * inv
+                                    bPrevX[bi] = bCurX[bi]
+                                    bPrevY[bi] = bCurY[bi]
+                                    bCurX[bi] = bStartX[bi] + (bTargetX[bi] - bStartX[bi]) * easeU
+                                    bCurY[bi] = bStartY[bi] + (bTargetY[bi] - bStartY[bi]) * easeU
+                                    if (u >= 1f) detonateBurst(bi)
+                                }
+                                2 -> {
+                                    val off = bi * sparksPerBurst
+                                    for (j in 0 until sparksPerBurst) {
+                                        val k = off + j
+                                        val drag = (1f - eDrag[k] * dt).coerceIn(0.80f, 0.995f)
+                                        eVx[k] *= drag
+                                        eVy[k] = eVy[k] * drag + eGrav[k] * dt
+                                        eX[k] += eVx[k] * dt
+                                        eY[k] += eVy[k] * dt
+                                    }
+                                    if (bTimer[bi] >= bDur[bi]) {
+                                        bState[bi] = 0
+                                        bTimer[bi] = 0f
+                                        bDur[bi] = if (show) (0.35f + nextRand() * 1.15f) else (1.35f + nextRand() * 2.25f)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Update foil confetti, bubbles & foreground bokeh
+                    val cCnt = activeConf()
+                    val spdMul = if (show) 1.30f else 1.0f
+                    for (i in 0 until cCnt) {
+                        cY[i] += cVy[i] * spdMul * dt
+                        if (cRotSpd[i] != 0f) cRot[i] = (cRot[i] + cRotSpd[i] * dt) % 360f
+                        if (cFlipSpd[i] != 0f) cFlip[i] = (cFlip[i] + cFlipSpd[i] * dt) % 6.283185f
+                        val pad = cSz[i] * 1.6f
+                        if (cVy[i] > 0f && cY[i] > h + pad) {
+                            cY[i] = -pad
+                            cX[i] = ((cX[i] + w * 0.41f + i * 29f) % w + w) % w
+                        } else if (cVy[i] < 0f && cY[i] < -pad) {
+                            cY[i] = h + pad
+                            cX[i] = ((cX[i] + w * 0.37f + i * 23f) % w + w) % w
+                        }
+                    }
+                }
+                invalidate()
+                postOnAnimation(this)
+            }
+        }
+
+        fun setActive(on: Boolean) {
+            if (on) {
+                visibility = View.VISIBLE
+                if (!inited && width > 0 && height > 0) seedParticles(width, height)
+                if (!running) {
+                    running = true
+                    lastMs = SystemClock.uptimeMillis()
+                    postOnAnimation(ticker)
+                }
+            } else {
+                running = false
+                removeCallbacks(ticker)
+                visibility = View.GONE
+            }
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w > 0 && h > 0 && (running || visibility == View.VISIBLE)) seedParticles(w, h)
+        }
+
+        override fun onDetachedFromWindow() {
+            super.onDetachedFromWindow()
+            running = false
+            removeCallbacks(ticker)
+        }
+
+        override fun onDraw(c: Canvas) {
+            if (!inited) return
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val d = resources.displayMetrics.density
+            val spSpark = NewYearSpriteAtlas.spark4 ?: return
+
+            if (!fg) {
+                val topFade = (1f - (scrollShift / (310f * d))).coerceIn(0f, 1f)
+                // 1. Upper-sky diamond stars & warm starlight dots
+                if (topFade > 0.02f) {
+                    val starShift = scrollShift * 0.04f
+                    for (i in 0 until starCount) {
+                        val syPos = stY[i] - starShift
+                        if (syPos < -12f) continue
+                        val tw = 0.25f + 0.75f * (0.5f + 0.5f * fastSin(elapsed * stSpd[i] + stPhase[i]))
+                        if (i % 4 == 0) {
+                            val half = stSz[i] * 0.5f
+                            spriteP.alpha = (tw * topFade * 175f).toInt().coerceIn(12, 195)
+                            dst.set(stX[i] - half, syPos - half, stX[i] + half, syPos + half)
+                            c.drawBitmap(spSpark, null, dst, spriteP)
+                        } else {
+                            val a = (tw * topFade * 150f).toInt().coerceIn(14, 165)
+                            starP.color = (a shl 24) or if (stGold[i]) 0xFDE68A else 0xFFFFFF
+                            c.drawCircle(stX[i], syPos, stSz[i], starP)
+                        }
+                    }
+
+                    // 2. Fireworks bursts (rockets + bloom flash + willow ember trails)
+                    val fwShift = scrollShift * 0.20f
+                    val bCnt = activeBursts()
+                    val goldHead = NewYearSpriteAtlas.emberGold ?: return
+                    for (bi in 0 until bCnt) {
+                        when (bState[bi]) {
+                            1 -> {
+                                val u = (bTimer[bi] / bDur[bi]).coerceIn(0f, 1f)
+                                val cx = bCurX[bi]
+                                val cy = bCurY[bi] - fwShift
+                                val tailX = bCurX[bi] - (bTargetX[bi] - bStartX[bi]) * 0.14f * (1f - u * 0.6f)
+                                val tailY = cy + (bStartY[bi] - bTargetY[bi]) * 0.14f * (1f - u * 0.6f)
+                                val a = ((0.35f + 0.65f * (1f - u * 0.35f)) * topFade * 185f).toInt().coerceIn(0, 210)
+                                trailP.strokeWidth = 1.45f * d
+                                trailP.color = (a shl 24) or 0xFDE68A
+                                c.drawLine(tailX, tailY, cx, cy, trailP)
+                                val hr = 4.6f * d
+                                spriteP.alpha = (topFade * 225f).toInt().coerceIn(0, 235)
+                                dst.set(cx - hr, cy - hr, cx + hr, cy + hr)
+                                c.drawBitmap(goldHead, null, dst, spriteP)
+                            }
+                            2 -> {
+                                val u = (bTimer[bi] / bDur[bi]).coerceIn(0f, 1f)
+                                val inv = 1f - u
+                                val fade = inv * inv * topFade
+                                if (fade <= 0.01f) continue
+
+                                // Soft sky-lighting flash halo during initial bloom (0..0.34)
+                                if (u < 0.34f) {
+                                    val fu = u / 0.34f
+                                    val haloR = (28f + 56f * fu) * d * bScale[bi]
+                                    val haloA = ((1f - fu) * (1f - fu) * 0.30f * topFade * 255f).toInt().coerceIn(0, 96)
+                                    val haloBmp = spriteByIdx(bPal[bi]) ?: goldHead
+                                    val bx = bTargetX[bi]
+                                    val by = bTargetY[bi] - fwShift
+                                    spriteP.alpha = haloA
+                                    dst.set(bx - haloR, by - haloR, bx + haloR, by + haloR)
+                                    c.drawBitmap(haloBmp, null, dst, spriteP)
+                                }
+
+                                val off = bi * sparksPerBurst
+                                trailP.strokeWidth = (1.35f * (0.45f + 0.55f * inv)) * d
+                                val trailScale = 0.085f + 0.045f * inv
+                                for (j in 0 until sparksPerBurst) {
+                                    val k = off + j
+                                    val ex = eX[k]
+                                    val ey = eY[k] - fwShift
+                                    val crackle = if (u > 0.58f) {
+                                        0.48f + 0.52f * fastSin(elapsed * 24f + eTwinkle[k])
+                                    } else 1f
+                                    val alpha = (fade * crackle).coerceIn(0f, 1f)
+                                    val aTrail = (alpha * 140f).toInt().coerceIn(0, 170)
+                                    if (aTrail > 6) {
+                                        trailP.color = (aTrail shl 24) or palRgb(eSprite[k])
+                                        c.drawLine(ex - eVx[k] * trailScale, ey - eVy[k] * trailScale, ex, ey, trailP)
+                                    }
+                                    val sp = spriteByIdx(eSprite[k]) ?: goldHead
+                                    val half = eSz[k] * (0.55f + 0.45f * inv) * 0.5f
+                                    spriteP.alpha = (alpha * 242f).toInt().coerceIn(0, 248)
+                                    dst.set(ex - half, ey - half, ex + half, ey + half)
+                                    c.drawBitmap(sp, null, dst, spriteP)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Drifting 3D metallic foil confetti / rising champagne bubbles (back) or soft cinema bokeh (front)
+            val fGold = NewYearSpriteAtlas.foilGold ?: return
+            val fRose = NewYearSpriteAtlas.foilRose ?: return
+            val fSilv = NewYearSpriteAtlas.foilSilver ?: return
+            val bGold = NewYearSpriteAtlas.goldBokeh ?: return
+            val bRose = NewYearSpriteAtlas.roseBokeh ?: return
+            val cCnt = activeConf()
+            val showMul = if (nyBurst) 1.15f else 1.0f
+            for (i in 0 until cCnt) {
+                val kv = cKind[i]
+                val dx = fastSin(elapsed * cSwaySpd[i] + cPhase[i]) * cSwayAmp[i]
+                val paraY = if (fg) scrollShift * 0.16f else if (kv == 3) scrollShift * 0.06f else scrollShift * 0.11f
+                val s = cSz[i]
+                var px = cX[i] + dx
+                if (px < -s) px += w + s * 2f
+                else if (px > w + s) px -= w + s * 2f
+                var py = (cY[i] - paraY) % (h + s * 2f)
+                if (py < -s) py += h + s * 2f
+
+                if (fg) {
+                    val half = s * 0.5f
+                    val tw = if (kv == 2) 0.55f + 0.45f * fastSin(elapsed * 2.2f + cPhase[i]) else 1f
+                    spriteP.alpha = (cAlpha[i] * showMul * tw * 255f).toInt().coerceIn(8, 86)
+                    dst.set(px - half, py - half, px + half, py + half)
+                    c.drawBitmap(when (kv) { 0 -> bGold; 1 -> bRose; else -> spSpark }, null, dst, spriteP)
+                } else if (kv == 3) {
+                    // Rising golden champagne effervescence bubble
+                    val half = s * 0.5f
+                    val tw = 0.65f + 0.35f * fastSin(elapsed * 2.8f + cPhase[i])
+                    spriteP.alpha = (cAlpha[i] * showMul * tw * 255f).toInt().coerceIn(14, 180)
+                    dst.set(px - half, py - half, px + half, py + half)
+                    c.drawBitmap(bGold, null, dst, spriteP)
+                } else {
+                    // 3D tumbling foil confetti ribbon (glints brightest when flat toward viewer)
+                    val flipCos = fastSin(cFlip[i])
+                    val scaleY = (0.22f + 0.78f * Math.abs(flipCos))
+                    val glintBoost = 0.72f + 0.40f * Math.abs(flipCos)
+                    val hw = s * 0.58f
+                    val hh = s * 0.32f * scaleY
+                    spriteP.alpha = (cAlpha[i] * showMul * glintBoost * 255f).toInt().coerceIn(24, 232)
+                    val bmp = when (kv) { 0 -> fGold; 1 -> fRose; else -> fSilv }
+                    c.save()
+                    c.rotate(cRot[i], px, py)
+                    dst.set(px - hw, py - hh, px + hw, py + hh)
+                    c.drawBitmap(bmp, null, dst, spriteP)
+                    c.restore()
+                }
+            }
+        }
+    }
+
+    // Minimalist vector 4-point champagne sparkle icon (precomputed path, 0 alloc onDraw, API 26+)
+    private fun sparkleIcon(tint: Int = 0xFFFDE68A.toInt()): View = object : View(this@MainActivity) {
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = tint
+            style = Paint.Style.FILL
+        }
+        private val path = Path()
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            path.reset()
+            val wf = w.toFloat()
+            val hf = h.toFloat()
+            val s = Math.min(wf, hf)
+            fun addStar(cx: Float, cy: Float, r: Float) {
+                path.moveTo(cx, cy - r)
+                path.quadTo(cx, cy, cx + r, cy)
+                path.quadTo(cx, cy, cx, cy + r)
+                path.quadTo(cx, cy, cx - r, cy)
+                path.quadTo(cx, cy, cx, cy - r)
+                path.close()
+            }
+            addStar(wf * 0.44f, hf * 0.52f, s * 0.42f)
+            addStar(wf * 0.80f, hf * 0.24f, s * 0.19f)
+        }
+
+        override fun onDraw(c: Canvas) = c.drawPath(path, p)
+    }
+
     private fun isWinterSeason(): Boolean {
         val c = Calendar.getInstance()
         val m = c.get(Calendar.MONTH)
@@ -1471,46 +2460,149 @@ class MainActivity : Activity() {
         return (m == Calendar.DECEMBER && d >= 15) || (m == Calendar.JANUARY && d <= 15)
     }
 
-    private fun isWinter(): Boolean = when (winterMode) {
-        1 -> true
-        2 -> false
-        else -> isWinterSeason()
+    private fun isNewYearSeason(): Boolean {
+        val c = Calendar.getInstance()
+        val m = c.get(Calendar.MONTH)
+        val d = c.get(Calendar.DAY_OF_MONTH)
+        return (m == Calendar.DECEMBER && d == 31) || (m == Calendar.JANUARY && d == 1)
     }
 
-    private fun wCard(): Int = if (isWinter()) 0xFF111622.toInt() else CARD
-    private fun wFolder(): Int = if (isWinter()) 0xFF161D2C.toInt() else 0xFF1A1A1E.toInt()
-    private fun wTxCard(): Int = if (isWinter()) 0xFF101520.toInt() else CARD
-    private fun wNavBg(): Int = if (isWinter()) 0xFF0A0F1A.toInt() else BG
-    private fun wGhost(): Int = if (isWinter()) 0xFF2B3B50.toInt() else GHOST
+    // Active seasonal theme: 0 = Default, 1 = Winter, 2 = New Year (extensible for future holiday themes)
+    private fun activeTheme(): Int {
+        if (nyMode == 1) return 2
+        if (winterMode == 1) return 1
+        if (nyMode == 0 && isNewYearSeason()) return 2
+        if (winterMode == 0 && isWinterSeason()) return 1
+        return 0
+    }
+
+    private fun isWinter(): Boolean = activeTheme() == 1
+    private fun isNewYear(): Boolean = activeTheme() == 2
+
+    private fun wCard(): Int = when (activeTheme()) {
+        1 -> 0xFF111622.toInt()
+        2 -> 0xFF14111A.toInt()
+        else -> CARD
+    }
+    private fun wFolder(): Int = when (activeTheme()) {
+        1 -> 0xFF161D2C.toInt()
+        2 -> 0xFF1C1724.toInt()
+        else -> 0xFF1A1A1E.toInt()
+    }
+    private fun wTxCard(): Int = when (activeTheme()) {
+        1 -> 0xFF101520.toInt()
+        2 -> 0xFF120F17.toInt()
+        else -> CARD
+    }
+    private fun wNavBg(): Int = when (activeTheme()) {
+        1 -> 0xFF0A0F1A.toInt()
+        2 -> 0xFF0C0A11.toInt()
+        else -> BG
+    }
+    private fun wGhost(): Int = when (activeTheme()) {
+        1 -> 0xFF2B3B50.toInt()
+        2 -> 0xFF3E3548.toInt()
+        else -> GHOST
+    }
+    private fun wKey(): Int = when (activeTheme()) {
+        1 -> 0xFF1A2130.toInt()
+        2 -> 0xFF211C2A.toInt()
+        else -> KEY
+    }
+    private fun wPillSel(): Int = when (activeTheme()) {
+        1 -> 0xFF23324D.toInt()
+        2 -> 0xFF2B2238.toInt()
+        else -> KEY
+    }
+    private fun wPillDim(): Int = when (activeTheme()) {
+        1 -> 0xFF131D30.toInt()
+        2 -> 0xFF1B1624.toInt()
+        else -> KEY
+    }
+    private fun wBadgeBg(): Int = when (activeTheme()) {
+        1 -> 0xFF1F2D45.toInt()
+        2 -> 0xFF282034.toInt()
+        else -> KEY
+    }
+    private fun wDarkFill(): Int = when (activeTheme()) {
+        1 -> 0xFF0E1626.toInt()
+        2 -> 0xFF110E17.toInt()
+        else -> BG
+    }
+    private fun wDashedFill(): Int = when (activeTheme()) {
+        1 -> 0x660B0E15
+        2 -> 0x660D0B12
+        else -> BG
+    }
+    private fun wScrim(): Int = when (activeTheme()) {
+        1 -> 0xDE070B14.toInt()
+        2 -> 0xDE0A0810.toInt()
+        else -> 0xE6070708.toInt()
+    }
 
     private var winterSky: WinterSkyDrawable? = null
+    private var nySky: NewYearSkyDrawable? = null
 
     private fun updateWinterChrome() {
-        val on = isWinter()
+        val th = activeTheme()
+        val win = th == 1
+        val ny = th == 2
         frame?.let { f ->
-            if (on) {
-                val sky = winterSky ?: WinterSkyDrawable().also { winterSky = it }
-                if (f.background !== sky) f.background = sky
-            } else {
-                f.setBackgroundColor(BG)
+            when (th) {
+                1 -> {
+                    val sky = winterSky ?: WinterSkyDrawable().also { winterSky = it }
+                    if (f.background !== sky) f.background = sky
+                }
+                2 -> {
+                    val sky = nySky ?: NewYearSkyDrawable().also { nySky = it }
+                    if (f.background !== sky) f.background = sky
+                    // Lazily attach New Year FX layers only when first activated (0 view/RAM cost when off)
+                    if (nyBack == null) {
+                        val nb = NewYearFxView(false)
+                        f.addView(nb, 1, FrameLayout.LayoutParams(MATCH, MATCH))
+                        nyBack = nb
+                    }
+                    if (nyFront == null) {
+                        val nf = NewYearFxView(true)
+                        val idx = successFx?.let { f.indexOfChild(it) } ?: f.childCount
+                        f.addView(nf, idx.coerceAtLeast(0), FrameLayout.LayoutParams(MATCH, MATCH))
+                        nyFront = nf
+                    }
+                }
+                else -> f.setBackgroundColor(BG)
             }
         }
         if (android.os.Build.VERSION.SDK_INT < 30) {
             @Suppress("DEPRECATION")
-            window.statusBarColor = if (on) 0xFF0B1629.toInt() else BG
+            window.statusBarColor = when (th) {
+                1 -> 0xFF0B1629.toInt()
+                2 -> 0xFF171128.toInt()
+                else -> BG
+            }
             @Suppress("DEPRECATION")
             window.navigationBarColor = wNavBg()
         }
-        snowBack?.setActive(on)
-        snowFront?.setActive(on)
+        val sy = (sv?.scrollY ?: 0).toFloat()
+        if (win) {
+            snowBack?.scrollShift = sy
+            snowFront?.scrollShift = sy
+        } else if (ny) {
+            nyBack?.scrollShift = sy
+            nyFront?.scrollShift = sy
+        }
+        snowBack?.setActive(win)
+        snowFront?.setActive(win)
+        nyBack?.setActive(ny)
+        nyFront?.setActive(ny)
         fabBg?.setStroke(dp(4), wNavBg())
     }
 
     private fun withWinterOverlay(
         base: Drawable, frostAlpha: Float = 0.85f, drawRim: Boolean = true
-    ): Drawable {
-        if (!isWinter()) return base
-        return LayerDrawable(arrayOf(base, WinterOverlayDrawable(dp(18).toFloat(), false, frostAlpha, drawRim)))
+    ): Drawable = when (activeTheme()) {
+        1 -> LayerDrawable(arrayOf(base, WinterOverlayDrawable(dp(18).toFloat(), false, frostAlpha, drawRim)))
+        2 -> LayerDrawable(arrayOf(base, NewYearOverlayDrawable(dp(18).toFloat(), false, frostAlpha, drawRim)))
+        else -> base
     }
 
     private fun sheetBg(): Drawable {
@@ -1519,10 +2611,11 @@ class MainActivity : Activity() {
             setColor(wCard())
             cornerRadii = floatArrayOf(rad, rad, rad, rad, 0f, 0f, 0f, 0f)
         }
-        if (!isWinter()) return base
-        return LayerDrawable(
-            arrayOf(base, WinterOverlayDrawable(rad, topOnly = true, frostAlpha = 0.84f, drawRim = true))
-        )
+        return when (activeTheme()) {
+            1 -> LayerDrawable(arrayOf(base, WinterOverlayDrawable(rad, topOnly = true, frostAlpha = 0.84f, drawRim = true)))
+            2 -> LayerDrawable(arrayOf(base, NewYearOverlayDrawable(rad, topOnly = true, glintAlpha = 0.84f, drawRim = true)))
+            else -> base
+        }
     }
 
     // ---------- Premium animated success checkmark (Apple Pay / Stripe style, 0 alloc onDraw, API 26+) ----------
@@ -1567,7 +2660,7 @@ class MainActivity : Activity() {
         private var d = 1f
         private var accent = ACCENT
         private var shaderAccent = 0
-        private var shaderWinter = false
+        private var shaderTheme = -1
         private var ready = false
 
         private var running = false
@@ -1591,7 +2684,7 @@ class MainActivity : Activity() {
 
         private fun rebuildShaders() {
             if (cx <= 0f || cy <= 0f) return
-            val win = isWinter()
+            val th = activeTheme()
             val rgb = accent and 0x00FFFFFF
             glowP.shader = RadialGradient(
                 cx, cy, diskR * 1.95f,
@@ -1601,20 +2694,24 @@ class MainActivity : Activity() {
             )
             diskP.shader = LinearGradient(
                 cx, cy - diskR, cx, cy + diskR,
-                if (win) intArrayOf(0xF2182132.toInt(), 0xF20D121C.toInt())
-                else intArrayOf(0xF21B1C22.toInt(), 0xF20F1014.toInt()),
+                when (th) {
+                    1 -> intArrayOf(0xF2182132.toInt(), 0xF20D121C.toInt())
+                    2 -> intArrayOf(0xF2201A29.toInt(), 0xF2120E18.toInt())
+                    else -> intArrayOf(0xF21B1C22.toInt(), 0xF20F1014.toInt())
+                },
                 null,
                 Shader.TileMode.CLAMP
             )
             diskRimP.strokeWidth = 1.0f * d
             diskRimP.shader = LinearGradient(
                 cx, cy - diskR, cx, cy + diskR,
-                intArrayOf(0x40FFFFFF, 0x10FFFFFF, 0x22FFFFFF),
+                if (th == 2) intArrayOf(0x4AFDE68A, 0x16B88B4A, 0x2AF5D08A)
+                else intArrayOf(0x40FFFFFF, 0x10FFFFFF, 0x22FFFFFF),
                 floatArrayOf(0f, 0.5f, 1f),
                 Shader.TileMode.CLAMP
             )
             shaderAccent = accent
-            shaderWinter = win
+            shaderTheme = th
         }
 
         private fun rebuildGeometry(w: Int, h: Int) {
@@ -1683,7 +2780,7 @@ class MainActivity : Activity() {
         fun play(color: Int = ACCENT, fast: Boolean = false, onEnd: (() -> Unit)? = null) {
             removeCallbacks(ticker)
             accent = color
-            if (ready && (shaderAccent != color || shaderWinter != isWinter())) rebuildShaders()
+            if (ready && (shaderAccent != color || shaderTheme != activeTheme())) rebuildShaders()
             if (fast) {
                 uStart = 0.26f
                 uEnd = 0.68f
@@ -1892,6 +2989,8 @@ class MainActivity : Activity() {
     private var lang = "tr"        // "tr" or "en", Turkish is the default
     private var winterMode = 0     // 0 = Auto (Dec 15 - Jan 15), 1 = On, 2 = Off
     private var snowHeavy = false  // Heavy snowfall mode ("Sağanak kar") for Winter theme
+    private var nyMode = 0         // 0 = Auto (Dec 31 - Jan 1), 1 = On, 2 = Off
+    private var nyBurst = false    // Fireworks show mode ("Havai fişek gösterisi") for New Year theme
     private var cfgCorrupt = false // true when stored cfg couldn't be parsed: blocks all disk overwrites until restored/reset
     private var cfgRecovered = false // true once on startup if cfg was auto-repaired from cfg_bak
 
@@ -2134,11 +3233,15 @@ class MainActivity : Activity() {
         "Sent" to "Giden",
         "Received" to "Gelen",
         "Winter theme" to "Kış teması",
+        "New Year theme" to "Yılbaşı teması",
         "Themes" to "Temalar",
         "Default" to "Varsayılan",
         "Heavy snowfall" to "Sağanak kar",
         "Denser snow & stronger winter wind" to "Daha yoğun kar ve rüzgâr",
         "Auto Dec 15 – Jan 15" to "15 Ara – 15 Oca arası otomatik",
+        "Auto Dec 31 – Jan 1" to "31 Ara – 1 Oca arası otomatik",
+        "Fireworks show" to "Havai fişek gösterisi",
+        "More frequent fireworks & confetti" to "Daha yoğun havai fişek ve konfeti",
         "Auto" to "Oto",
         "On" to "Açık",
         "Off" to "Kapalı",
@@ -2187,6 +3290,8 @@ class MainActivity : Activity() {
     private var frame: FrameLayout? = null
     private var snowBack: WinterSnowView? = null
     private var snowFront: WinterSnowView? = null
+    private var nyBack: NewYearFxView? = null
+    private var nyFront: NewYearFxView? = null
     private var successFx: SuccessCheckView? = null
     private var pendingQuit = false
     private var sheet: View? = null
@@ -2260,6 +3365,8 @@ class MainActivity : Activity() {
         }
         snowBack?.setActive(false)
         snowFront?.setActive(false)
+        nyBack?.setActive(false)
+        nyFront?.setActive(false)
         successFx?.stop()
         for (a in jig.values) a.pause()
     }
@@ -2533,7 +3640,9 @@ class MainActivity : Activity() {
             cl,
             o.optInt("wm", 0).coerceIn(0, 2),
             migrated,
-            o.optBoolean("sh", false)
+            o.optBoolean("sh", false),
+            o.optInt("nym", 0).coerceIn(0, 2),
+            o.optBoolean("nyb", false)
         )
     }
 
@@ -2547,6 +3656,8 @@ class MainActivity : Activity() {
         lang = c.lang
         winterMode = c.winterMode
         snowHeavy = c.snowHeavy
+        nyMode = c.nyMode
+        nyBurst = c.nyBurst
         cats.clear(); cats.addAll(c.cats)
         invalidateAccs()
         invalidateCats()
@@ -2569,7 +3680,9 @@ class MainActivity : Activity() {
             )
         }
         return JSONObject().put("accs", a).put("tpls", t).put("active", active)
-            .put("nid", nid).put("ac", autoClose).put("vib", vibrate).put("lang", lang).put("wm", winterMode).put("sh", snowHeavy).put("cv", 1).put("cats", catsJson())
+            .put("nid", nid).put("ac", autoClose).put("vib", vibrate).put("lang", lang)
+            .put("wm", winterMode).put("sh", snowHeavy).put("nym", nyMode).put("nyb", nyBurst)
+            .put("cv", 1).put("cats", catsJson())
     }
 
     @SuppressLint("ApplySharedPref")
@@ -3467,8 +4580,11 @@ class MainActivity : Activity() {
 
     private fun glass(): Drawable = RippleDrawable(
         ColorStateList.valueOf(0x26FFFFFF),
-        if (isWinter()) SmoothDrawable(0xFF1C222F.toInt(), 0xFF11151E.toInt(), dp(18).toFloat())
-        else SmoothDrawable(0xFF1B1B1E.toInt(), 0xFF111113.toInt(), dp(18).toFloat()),
+        when (activeTheme()) {
+            1 -> SmoothDrawable(0xFF1C222F.toInt(), 0xFF11151E.toInt(), dp(18).toFloat())
+            2 -> SmoothDrawable(0xFF221C2B.toInt(), 0xFF131019.toInt(), dp(18).toFloat())
+            else -> SmoothDrawable(0xFF1B1B1E.toInt(), 0xFF111113.toInt(), dp(18).toFloat())
+        },
         box(WHITE)
     )
 
@@ -3806,7 +4922,7 @@ class MainActivity : Activity() {
         val f = frame ?: return
         val t = tv(msg, 14f, TEXT, true).apply {
             setPadding(dp(18), dp(12), dp(18), dp(12))
-            background = withWinterOverlay(box(if (isWinter()) 0xFF1A2130.toInt() else KEY, BORDER), frostAlpha = 0.45f, drawRim = true)
+            background = withWinterOverlay(box(wKey(), BORDER), frostAlpha = 0.45f, drawRim = true)
             alpha = 0f
             translationY = dp(10).toFloat()
         }
@@ -3934,10 +5050,16 @@ class MainActivity : Activity() {
             clipToPadding = false
             setPadding(0, insetTop, 0, 0)
             setOnScrollChangeListener { _, _, scrollY, _, _ ->
-                if (isWinter()) {
-                    val sy = scrollY.toFloat()
-                    snowBack?.scrollShift = sy
-                    snowFront?.scrollShift = sy
+                val sy = scrollY.toFloat()
+                when (activeTheme()) {
+                    1 -> {
+                        snowBack?.scrollShift = sy
+                        snowFront?.scrollShift = sy
+                    }
+                    2 -> {
+                        nyBack?.scrollShift = sy
+                        nyFront?.scrollShift = sy
+                    }
                 }
             }
         }
@@ -3973,6 +5095,7 @@ class MainActivity : Activity() {
                     navBarView?.setPadding(0, 0, 0, insetBottom)
                     applyPageBottomInset()
                     winterSky?.invalidateSelf()
+                    nySky?.invalidateSelf()
                 }
                 if (sysChanged || imeChanged) {
                     applySheetInsets()
@@ -4053,28 +5176,33 @@ class MainActivity : Activity() {
     private fun buildNav(): View {
         val animate = navAnim
         navAnim = false
-        val win = isWinter()
+        val th = activeTheme()
         val wrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
         }
-        if (win) {
-            wrap.addView(NavSnowDriftView(), lp(MATCH, dp(11)))
-        } else {
-            wrap.addView(View(this).apply { setBackgroundColor(BORDER) }, lp(MATCH, dp(1)))
+        when (th) {
+            1 -> wrap.addView(NavSnowDriftView(), lp(MATCH, dp(11)))
+            2 -> wrap.addView(NavNewYearTrimView(), lp(MATCH, dp(5)))
+            else -> wrap.addView(View(this).apply { setBackgroundColor(BORDER) }, lp(MATCH, dp(1)))
         }
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, insetBottom)
-            if (win) {
-                background = LayerDrawable(
+            when (th) {
+                1 -> background = LayerDrawable(
                     arrayOf(
                         GradientDrawable().apply { setColor(wNavBg()) },
                         WinterOverlayDrawable(0f, topOnly = false, frostAlpha = 0.50f, drawRim = false)
                     )
                 )
-            } else {
-                setBackgroundColor(BG)
+                2 -> background = LayerDrawable(
+                    arrayOf(
+                        GradientDrawable().apply { setColor(wNavBg()) },
+                        NewYearOverlayDrawable(0f, topOnly = false, glintAlpha = 0.46f, drawRim = false)
+                    )
+                )
+                else -> setBackgroundColor(BG)
             }
         }
         navBarView = bar
@@ -4228,13 +5356,15 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(8), 0, dp(8))
         }
-        if (isWinter()) {
+        val th = activeTheme()
+        if (th == 1 || th == 2) {
             val lr = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
             lr.addView(tv("Total Balance", 15f, SUB))
-            lr.addView(snowflakeIcon(0xCCBEE0FF.toInt()), lp(dp(12), dp(12)).apply { setMargins(dp(6), dp(1), 0, 0) })
+            val ico = if (th == 1) snowflakeIcon(0xCCBEE0FF.toInt()) else sparkleIcon(0xDCFDE68A.toInt())
+            lr.addView(ico, lp(dp(13), dp(13)).apply { setMargins(dp(6), dp(1), 0, 0) })
             col.addView(lr)
         } else {
             col.addView(tv("Total Balance", 15f, SUB))
@@ -4677,7 +5807,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             if (odd) setPadding(dp(8), dp(tplPadV), dp(8), dp(tplPadV))
             else setPadding(dp(8), dp(if (tplTier == 2) 9 else 11), dp(8), dp(if (tplTier == 2) 9 else 11))
-            background = tap(if (isWinter()) 0x660B0E15 else BG, wGhost())
+            background = tap(wDashedFill(), wGhost())
             setOnClickListener { openTplEditor(-1) }
         }
         pressFx(add, if (odd) 0.96f else 0.98f)
@@ -5591,7 +6721,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 if (!slim) minimumHeight = dp(52)
                 setPadding(dp(16), dp(if (slim) 11 else 12), dp(16), dp(if (slim) 11 else 12))
-                background = tap(if (isWinter()) 0x660B0E15 else BG, wGhost())
+                background = tap(wDashedFill(), wGhost())
                 setOnClickListener { onClick() }
             }
             pressFx(b, 0.98f)
@@ -5735,13 +6865,15 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(8), 0, dp(8))
         }
-        if (isWinter()) {
+        val th = activeTheme()
+        if (th == 1 || th == 2) {
             val lr = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
             lr.addView(tv("Wallet Fast", 15f, SUB))
-            lr.addView(snowflakeIcon(0xCCBEE0FF.toInt()), lp(dp(12), dp(12)).apply { setMargins(dp(6), dp(1), 0, 0) })
+            val ico = if (th == 1) snowflakeIcon(0xCCBEE0FF.toInt()) else sparkleIcon(0xDCFDE68A.toInt())
+            lr.addView(ico, lp(dp(13), dp(13)).apply { setMargins(dp(6), dp(1), 0, 0) })
             col.addView(lr)
         } else {
             col.addView(tv("Wallet Fast", 15f, SUB))
@@ -5816,12 +6948,17 @@ class MainActivity : Activity() {
         langRow.addView(langSeg)
         root.addView(langRow, lp(MATCH, WRAP).apply { setMargins(0, dp(8), 0, 0) })
 
-        // Themes sub-page (Winter theme & future themes)
-        val themeSub = if (isWinter()) {
-            val base = s("Winter theme")
-            if (snowHeavy) "$base · ${s("Heavy snowfall")}" else base
-        } else {
-            s("Default")
+        // Themes sub-page (Winter, New Year & future themes)
+        val themeSub = when (activeTheme()) {
+            1 -> {
+                val base = s("Winter theme")
+                if (snowHeavy) "$base · ${s("Heavy snowfall")}" else base
+            }
+            2 -> {
+                val base = s("New Year theme")
+                if (nyBurst) "$base · ${s("Fireworks show")}" else base
+            }
+            else -> s("Default")
         }
         root.addView(
             menuRow("Themes", themeSub) { screen = 5; enter = 3; render() },
@@ -6004,6 +7141,7 @@ class MainActivity : Activity() {
             }
             if (winterMode != newMode) {
                 winterMode = newMode
+                if (newMode == 1 && nyMode == 1) nyMode = 0
                 saveCfg()
                 updateWinterChrome()
                 shownKey = -1
@@ -6042,6 +7180,83 @@ class MainActivity : Activity() {
         winCard.addView(heavyRow, lp(MATCH, WRAP))
 
         root.addView(winCard, lp(MATCH, WRAP).apply { setMargins(0, dp(4), 0, 0) })
+
+        // New Year's Eve theme grouped card: 3-stop sliding switch + Fireworks show toggle
+        val nyCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = withWinterOverlay(box(wCard(), BORDER), frostAlpha = 0.42f, drawRim = true)
+        }
+
+        val nyRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(12), dp(14))
+        }
+        val nyCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val nyTitle = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        nyTitle.addView(sparkleIcon(if (isNewYear()) 0xFFFDE68A.toInt() else SUB), lp(dp(15), dp(15)).apply { setMargins(0, 0, dp(6), 0) })
+        nyTitle.addView(tv("New Year theme", 15f, TEXT, true))
+        nyCol.addView(nyTitle)
+        nyCol.addView(tv("Auto Dec 31 – Jan 1", 11.5f, SUB).apply { setPadding(0, dp(2), dp(8), 0) })
+        nyRow.addView(nyCol, lp(0, WRAP, 1f))
+
+        val nyInitSlot = when (nyMode) {
+            1 -> 0
+            0 -> 1
+            else -> 2
+        }
+        val nySlider = triSwitchCtl(
+            labels = arrayOf("On", "Auto", "Off"),
+            initialSlot = nyInitSlot,
+            slotColors = intArrayOf(0xFFF5C451.toInt(), ACCENT, 0xFF343844.toInt())
+        ) { slot ->
+            val newMode = when (slot) {
+                0 -> 1
+                1 -> 0
+                else -> 2
+            }
+            if (nyMode != newMode) {
+                nyMode = newMode
+                if (newMode == 1 && winterMode == 1) winterMode = 0
+                saveCfg()
+                updateWinterChrome()
+                shownKey = -1
+                render()
+            }
+        }
+        nyRow.addView(nySlider, lp(dp(156), dp(34)))
+        nyCard.addView(nyRow, lp(MATCH, WRAP))
+
+        nyCard.addView(
+            View(this).apply { setBackgroundColor(0x18FFFFFF) },
+            lp(MATCH, dp(1)).apply { setMargins(dp(16), 0, dp(16), 0) }
+        )
+
+        val burstRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            alpha = if (isNewYear()) 1f else 0.55f
+        }
+        val burstCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        burstCol.addView(tv("Fireworks show", 14.5f, TEXT))
+        burstCol.addView(tv("More frequent fireworks & confetti", 11.5f, SUB).apply { setPadding(0, dp(2), dp(8), 0) })
+        burstRow.addView(burstCol, lp(0, WRAP, 1f))
+        burstRow.addView(
+            toggle(nyBurst) { on ->
+                nyBurst = on
+                saveCfg()
+                nyBack?.invalidate()
+                nyFront?.invalidate()
+            },
+            lp(dp(50), dp(28))
+        )
+        nyCard.addView(burstRow, lp(MATCH, WRAP))
+
+        root.addView(nyCard, lp(MATCH, WRAP).apply { setMargins(0, dp(12), 0, 0) })
         return root
     }
 
@@ -6677,7 +7892,7 @@ class MainActivity : Activity() {
                     val on = i == cur
                     btns[i].setTextColor(if (on) TEXT else SUB)
                     btns[i].background = if (on) GradientDrawable().apply {
-                        setColor(if (isWinter()) 0xFF23324D.toInt() else KEY)
+                        setColor(wPillSel())
                         cornerRadius = dp(12).toFloat()
                     } else null
                 }
@@ -6870,7 +8085,7 @@ class MainActivity : Activity() {
                     gravity = Gravity.CENTER
                     setPadding(dp(10), dp(8), dp(10), dp(8))
                     background = GradientDrawable().apply {
-                        setColor(if (on) ((accent and 0x00FFFFFF) or 0x26000000) else if (isWinter()) 0xFF131D30.toInt() else KEY)
+                        setColor(if (on) ((accent and 0x00FFFFFF) or 0x26000000) else wPillDim())
                         cornerRadius = dp(11).toFloat()
                         if (on) setStroke(dp(1), accent)
                     }
@@ -7191,7 +8406,7 @@ class MainActivity : Activity() {
                             orientation = LinearLayout.VERTICAL
                             setPadding(dp(12), dp(10), dp(12), dp(10))
                             background = GradientDrawable().apply {
-                                setColor(if (isWinter()) 0xFF131D30.toInt() else KEY)
+                                setColor(wPillDim())
                                 cornerRadius = dp(12).toFloat()
                             }
                         }
@@ -7299,7 +8514,7 @@ class MainActivity : Activity() {
                         tv(g.badge, 10f, SUB, true, true).apply {
                             setPadding(dp(6), dp(2), dp(6), dp(2))
                             background = GradientDrawable().apply {
-                                setColor(if (isWinter()) 0xFF1F2D45.toInt() else KEY)
+                                setColor(wBadgeBg())
                                 cornerRadius = dp(6).toFloat()
                             }
                         },
@@ -7778,7 +8993,7 @@ class MainActivity : Activity() {
         if (sheet != null) return
 
         val scrim = FrameLayout(this).apply {
-            setBackgroundColor(if (isWinter()) 0xDE070B14.toInt() else 0xE6070708.toInt())
+            setBackgroundColor(wScrim())
             alpha = 0f
             setOnClickListener { closeAddMenu() }
         }
@@ -8773,7 +9988,7 @@ class MainActivity : Activity() {
             val lk = if (acc != null) lookOf(acc.color, acc.img) else Look(null, false, false, TEXT, SUB)
             val bmp = lk.bmp
             val stroke = if (picking) PURPLE else BORDER
-            val plainFill = if (isWinter()) 0xFF0E1626.toInt() else BG
+            val plainFill = wDarkFill()
             val baseBg = when {
                 bmp != null -> imgBg(bmp, if (picking) PURPLE else 0)
                 acc != null && acc.color != 0 -> fancy(acc.color, if (picking) PURPLE else 0)
@@ -8936,7 +10151,7 @@ class MainActivity : Activity() {
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(10), dp(8), dp(10), dp(8))
                     background = GradientDrawable().apply {
-                        setColor(if (isWinter()) 0xFF0E1626.toInt() else BG)
+                        setColor(wDarkFill())
                         cornerRadius = dp(14).toFloat()
                         setStroke(dp(1), 0x44A78BFA)
                     }
