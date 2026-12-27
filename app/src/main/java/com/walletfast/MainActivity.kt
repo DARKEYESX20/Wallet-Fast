@@ -113,7 +113,8 @@ class MainActivity : Activity() {
         val snowHeavy: Boolean = false, val nyMode: Int = 0, val nyBurst: Boolean = false,
         val hwMode: Int = 0, val hwSpooky: Boolean = false,
         val valMode: Int = 0, val valPetals: Boolean = false,
-        val sakMode: Int = 0, val sakStorm: Boolean = false
+        val sakMode: Int = 0, val sakStorm: Boolean = false,
+        val perMode: Int = 0, val perStorm: Boolean = false
     )
 
     // a parsed backup file, checked and ready to be applied
@@ -6254,6 +6255,1053 @@ class MainActivity : Activity() {
         override fun onDraw(c: Canvas) = c.drawPath(path, p)
     }
 
+    // ---------- Perseid Meteor Shower theme engine (Astronomical Deep-Space OLED: Milky Way Dust Band, Perseus Radiant Constellation, Real Perspective Meteors & Bolide Ionization Trains — 0 alloc onDraw, API 26+) ----------
+
+    // Pre-rounded top-right deep-space nebula cyan-indigo shimmer & pinpoint stars for cards (DST_IN -> 0 clipPath)
+    private object PerseidGlowAtlas {
+        private var cachedD = -1f
+        private val byRad = HashMap<Int, Bitmap>()
+
+        fun corner(d: Float, radiusPx: Float): Bitmap {
+            if (cachedD != d) {
+                cachedD = d
+                byRad.clear()
+            }
+            val key = Math.round(radiusPx).coerceAtLeast(0)
+            byRad[key]?.let { if (!it.isRecycled) return it }
+
+            val w = (104f * d).toInt().coerceIn(96, 360)
+            val h = (48f * d).toInt().coerceIn(48, 176)
+            val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            val wf = w.toFloat()
+            val hf = h.toFloat()
+
+            // 1. Subtle deep-space aurora-cyan & nebula-indigo corner luminescence
+            c.save()
+            c.scale(1.48f, 0.80f, wf * 0.92f, hf * 0.08f)
+            p.shader = RadialGradient(
+                wf * 0.92f, hf * 0.08f, wf * 0.64f,
+                intArrayOf(0x2838BDF8, 0x154F46E5, 0x061E1B4B, 0x00000000),
+                floatArrayOf(0f, 0.36f, 0.72f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(wf * 0.92f, hf * 0.08f, wf * 0.64f, p)
+            c.restore()
+
+            // 2. Whisper-subtle Perseid magnesium-emerald edge tint
+            c.save()
+            c.scale(1.28f, 0.68f, wf * 0.64f, hf * 0.02f)
+            p.shader = RadialGradient(
+                wf * 0.64f, hf * 0.02f, wf * 0.36f,
+                intArrayOf(0x162DD4BF, 0x080EA5E9, 0x00000000),
+                floatArrayOf(0f, 0.54f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(wf * 0.64f, hf * 0.02f, wf * 0.36f, p)
+            c.restore()
+
+            // 3. Delicate pinpoint astronomical stars + faint stardust
+            p.shader = null
+            fun drawStar(gx: Float, gy: Float, r: Float, alpha: Int, col: Int) {
+                p.color = ((alpha * 0.32f).toInt() shl 24) or col
+                c.drawCircle(gx, gy, r * 0.58f, p)
+                val path = Path().apply {
+                    moveTo(gx, gy - r)
+                    quadTo(gx, gy, gx + r, gy)
+                    quadTo(gx, gy, gx, gy + r)
+                    quadTo(gx, gy, gx - r, gy)
+                    quadTo(gx, gy, gx, gy - r)
+                    close()
+                }
+                p.color = (alpha shl 24) or col
+                c.drawPath(path, p)
+            }
+            drawStar(wf - 13f * d, 11f * d, 3.8f * d, 195, 0xE0F2FE)
+            drawStar(wf - 28f * d, 17f * d, 2.3f * d, 145, 0x99F6E4)
+            drawStar(wf - 9.5f * d, 24f * d, 2.0f * d, 125, 0xC7D2FE)
+
+            val rnd = java.util.Random(20270812L)
+            for (i in 0 until 14) {
+                val u = rnd.nextFloat() * rnd.nextFloat()
+                val v = rnd.nextFloat() * rnd.nextFloat()
+                val px = wf - u * wf * 0.84f
+                val py = v * hf * 0.82f
+                val al = ((1f - (u + v) * 0.55f) * 140f).toInt().coerceIn(18, 145)
+                p.color = (al shl 24) or if (i % 3 == 0) 0xBAE6FD else 0xF8FAFC
+                c.drawCircle(px, py, (0.42f + rnd.nextFloat() * 0.65f) * d, p)
+            }
+
+            if (key > 0) {
+                val r = Math.min(key.toFloat(), Math.min(wf * 0.9f, hf * 0.9f))
+                val mask = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val mc = Canvas(mask)
+                val mp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
+                mc.drawRoundRect(RectF(-r * 2f, 0f, wf, hf + r * 2f), r, r, mp)
+                val xfer = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                }
+                c.drawBitmap(mask, 0f, 0f, xfer)
+                mask.recycle()
+            }
+            byRad[key] = b
+            return b
+        }
+    }
+
+    // Pre-baked high-DPI Perseid spectral meteor streaks (emerald green / ionized cyan / multi-color green-to-gold bolide), optical glint heads, 4-color live jewel star sprites & emerald ionization train (~112 KB RAM, 0 alloc onDraw)
+    private object PerseidSpriteAtlas {
+        var streakGreen: Bitmap? = null     // Iconic Perseid magnesium-oxygen emerald green -> mint -> blinding white head
+        var streakCyan: Bitmap? = null      // Ionized turquoise-cyan -> ice-white Perseid streak
+        var streakBolide: Bitmap? = null    // Multi-spectral Perseid fireball: emerald green tail -> blazing gold mid -> diamond white head!
+        var headGreenGlint: Bitmap? = null  // Incandescent white-emerald coma + delicate 4-point optical diffraction glint
+        var headGoldGlint: Bitmap? = null   // Incandescent white-gold bolide coma + delicate 4-point optical diffraction glint
+        var trainMist: Bitmap? = null       // Ghostly glowing 557.7nm oxygen emerald-green persistent ionization train
+        var starSprites: Array<Bitmap>? = null // 4 crisp high-DPI jewel star sprites (sapphire, diamond white, warm cream, amber gold)
+
+        private fun bakeMultiStreak(tailCol: Int, midCol: Int, frontCol: Int): Bitmap {
+            val w = 224
+            val h = 28
+            val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            val wf = w.toFloat()
+            val cy = h * 0.5f
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            val tRgb = tailCol and 0x00FFFFFF
+            val mRgb = midCol and 0x00FFFFFF
+            val fRgb = frontCol and 0x00FFFFFF
+
+            // 1. Wide luminous atmospheric plasma halo (true Perseid green/cyan/gold aura, zero hard cutoff)
+            val halo = Path().apply {
+                moveTo(0f, cy)
+                quadTo(wf * 0.56f, cy - 6.6f, wf - 8.0f, cy - 11.4f)
+                quadTo(wf - 0.5f, cy, wf - 8.0f, cy + 11.4f)
+                quadTo(wf * 0.56f, cy + 6.6f, 0f, cy)
+                close()
+            }
+            p.shader = LinearGradient(
+                0f, cy, wf, cy,
+                intArrayOf(tRgb, tRgb or 0x26000000, mRgb or 0x5C000000, fRgb or 0x7A000000, fRgb),
+                floatArrayOf(0f, 0.28f, 0.64f, 0.93f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawPath(halo, p)
+
+            // 2. Vivid spectral plasma sheath (tail -> mid -> incandescent front)
+            val sheath = Path().apply {
+                moveTo(wf * 0.03f, cy)
+                quadTo(wf * 0.60f, cy - 2.9f, wf - 5.8f, cy - 4.8f)
+                quadTo(wf - 0.8f, cy, wf - 5.8f, cy + 4.8f)
+                quadTo(wf * 0.60f, cy + 2.9f, wf * 0.03f, cy)
+                close()
+            }
+            p.shader = LinearGradient(
+                wf * 0.03f, cy, wf, cy,
+                intArrayOf(tRgb, tRgb or 0x48000000, mRgb or 0xC4000000.toInt(), fRgb or 0xF5000000.toInt(), 0xFFFFFFFF.toInt()),
+                floatArrayOf(0f, 0.26f, 0.62f, 0.90f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawPath(sheath, p)
+
+            // 3. Razor-sharp blinding pure-white incandescent filament needle
+            val needle = Path().apply {
+                moveTo(wf * 0.14f, cy)
+                quadTo(wf * 0.66f, cy - 1.05f, wf - 4.0f, cy - 1.75f)
+                quadTo(wf - 1.0f, cy, wf - 4.0f, cy + 1.75f)
+                quadTo(wf * 0.66f, cy + 1.05f, wf * 0.14f, cy)
+                close()
+            }
+            p.shader = LinearGradient(
+                wf * 0.14f, cy, wf - 1.0f, cy,
+                intArrayOf(0x00FFFFFF, 0x62FFFFFF, 0xE6FFFFFF.toInt(), 0xFFFFFFFF.toInt()),
+                floatArrayOf(0f, 0.34f, 0.78f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawPath(needle, p)
+
+            // 4. Superheated pinpoint leading meteoroid core
+            p.shader = null
+            p.color = 0xFFFFFFFF.toInt()
+            c.drawCircle(wf - 3.2f, cy, 2.25f, p)
+            return b
+        }
+
+        private fun bakeGlintHead(midCol: Int, outerCol: Int): Bitmap {
+            val size = 36
+            val b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            val cx = size * 0.5f
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.shader = RadialGradient(
+                cx, cx, cx,
+                intArrayOf(0xFFFFFFFF.toInt(), midCol, outerCol, outerCol and 0x00FFFFFF),
+                floatArrayOf(0f, 0.24f, 0.58f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(cx, cx, cx, p)
+            // Crisp 4-point optical star-diffraction cross (blooms dramatically during bolide flares!)
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = 1.1f
+            p.shader = LinearGradient(
+                1.5f, cx, size - 1.5f, cx,
+                intArrayOf(0x00FFFFFF, 0xC0FFFFFF.toInt(), 0x00FFFFFF),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawLine(1.5f, cx, size - 1.5f, cx, p)
+            p.shader = LinearGradient(
+                cx, 1.5f, cx, size - 1.5f,
+                intArrayOf(0x00FFFFFF, 0xC0FFFFFF.toInt(), 0x00FFFFFF),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawLine(cx, 1.5f, cx, size - 1.5f, p)
+            return b
+        }
+
+        private fun bakeJewelStar(tintCol: Int): Bitmap {
+            val size = 36
+            val b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            val cx = size * 0.5f
+            val rgb = tintCol and 0x00FFFFFF
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            // Soft chromatic atmospheric halo + pinpoint diamond core
+            p.shader = RadialGradient(
+                cx, cx, cx * 0.88f,
+                intArrayOf(0xFFFFFFFF.toInt(), rgb or 0xD8000000.toInt(), rgb or 0x46000000, rgb or 0x10000000, rgb),
+                floatArrayOf(0f, 0.14f, 0.34f, 0.64f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(cx, cx, cx * 0.88f, p)
+            // Delicate razor-thin 4-point star sparkle rays
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = 0.9f
+            p.shader = LinearGradient(
+                3f, cx, size - 3f, cx,
+                intArrayOf(rgb, 0xAAFFFFFF.toInt(), rgb),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawLine(3f, cx, size - 3f, cx, p)
+            p.shader = LinearGradient(
+                cx, 3f, cx, size - 3f,
+                intArrayOf(rgb, 0xAAFFFFFF.toInt(), rgb),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawLine(cx, 3f, cx, size - 3f, p)
+            return b
+        }
+
+        fun ensure() {
+            if (streakGreen != null) return
+            // Authentic Perseid atomic emission spectra (magnesium 518nm + oxygen 557.7nm green + sodium 589nm gold)
+            streakGreen = bakeMultiStreak(0xFF00E676.toInt(), 0xFF34D399.toInt(), 0xFFA7F3D0.toInt())
+            streakCyan = bakeMultiStreak(0xFF06B6D4.toInt(), 0xFF38BDF8.toInt(), 0xFFCFFAFE.toInt())
+            streakBolide = bakeMultiStreak(0xFF10B981.toInt(), 0xFFFBBF24.toInt(), 0xFFFEF08A.toInt())
+
+            headGreenGlint = bakeGlintHead(0xDCE6FFF5.toInt(), 0x5A10B981)
+            headGoldGlint = bakeGlintHead(0xDCFEF3C7.toInt(), 0x5CF59E0B)
+
+            starSprites = arrayOf(
+                bakeJewelStar(0xFF8CC8FF.toInt()), // Sapphire blue-white (Rigel / Vega)
+                bakeJewelStar(0xFFFFFFFF.toInt()), // Pure diamond white (Deneb / Altair)
+                bakeJewelStar(0xFFFFF2D6.toInt()), // Warm ivory (Polaris / Procyon)
+                bakeJewelStar(0xFFFFCA7A.toInt())  // Amber gold (Capella / Arcturus)
+            )
+
+            // Ghostly luminous emerald-green persistent ionization train (557.7nm forbidden oxygen line!)
+            run {
+                val w = 128
+                val h = 14
+                val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val c = Canvas(b)
+                val wf = w.toFloat()
+                val hf = h.toFloat()
+                val p = Paint(Paint.ANTI_ALIAS_FLAG)
+                p.shader = LinearGradient(
+                    0f, 0f, wf, 0f,
+                    intArrayOf(0x0010B981, 0x3834D399, 0x666EE7B7, 0x44A7F3D0, 0x0010B981),
+                    floatArrayOf(0f, 0.24f, 0.56f, 0.84f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                c.drawRect(0f, 0f, wf, hf, p)
+                val mask = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val mc = Canvas(mask)
+                val mp = Paint(Paint.ANTI_ALIAS_FLAG)
+                mp.shader = LinearGradient(
+                    0f, 0f, 0f, hf,
+                    intArrayOf(0x00FFFFFF, 0xFFFFFFFF.toInt(), 0x00FFFFFF),
+                    floatArrayOf(0f, 0.5f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                mc.drawRect(0f, 0f, wf, hf, mp)
+                val xfer = Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
+                c.drawBitmap(mask, 0f, 0f, xfer)
+                mask.recycle()
+                trainMist = b
+            }
+        }
+    }
+
+    // Draws pre-rounded cosmic starlight corners, aurora-cyan/indigo rim and top catchlight with ZERO clipPath (0 alloc)
+    private inner class PerseidOverlayDrawable(
+        private val radius: Float,
+        private val topOnly: Boolean = false,
+        private val glowAlpha: Float = 0.85f,
+        private val drawRim: Boolean = true
+    ) : Drawable() {
+        private val rimPath = Path()
+        private val rimRect = RectF()
+        private val dst1 = RectF()
+        private val dst2 = RectF()
+        private val bmpP = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val sheenP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val a1 = (glowAlpha * 255f).toInt().coerceIn(0, 255)
+        private val a2 = (glowAlpha * (if (topOnly) 0.48f else 0.52f) * 255f).toInt().coerceIn(0, 255)
+        private var cachedGlow: Bitmap? = null
+        private var sheenX1 = 0f
+        private var sheenX2 = 0f
+        private var sheenY = 0f
+        private var lastW = -1
+        private var lastH = -1
+
+        private fun rebuild(w: Float, h: Float) {
+            val d = resources.displayMetrics.density
+            if (glowAlpha > 0.01f) {
+                val gl = PerseidGlowAtlas.corner(d, radius)
+                cachedGlow = gl
+                val gw = Math.min(gl.width.toFloat(), w * 0.72f)
+                val gh = Math.min(gl.height.toFloat(), h * 0.95f)
+                dst1.set(w - gw, 0f, w, gh)
+                dst2.set(-gw, 0f, 0f, gh)
+            }
+            if (drawRim) {
+                rimP.strokeWidth = 0.95f * d
+                rimP.shader = LinearGradient(
+                    0f, 0f, 0f, h,
+                    intArrayOf(0x427DD3FC, 0x1A4F46E5, 0x265EEAD4),
+                    floatArrayOf(0f, 0.52f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                val ins = rimP.strokeWidth * 0.5f
+                rimRect.set(ins, ins, w - ins, h - ins)
+                if (topOnly) {
+                    rimPath.reset()
+                    rimPath.addRoundRect(rimRect, floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f), Path.Direction.CW)
+                }
+                val pad = Math.min(radius + 4f * d, w * 0.25f)
+                sheenX1 = pad
+                sheenX2 = w - pad
+                sheenY = 1.0f * d
+                sheenP.strokeWidth = 0.85f * d
+                sheenP.shader = LinearGradient(
+                    sheenX1, 0f, sheenX2, 0f,
+                    intArrayOf(0x00FFFFFF, 0x367DD3FC, 0x52E0F2FE, 0x2A5EEAD4, 0x00FFFFFF),
+                    floatArrayOf(0f, 0.28f, 0.52f, 0.78f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+        }
+
+        override fun draw(c: Canvas) {
+            val w = bounds.width().toFloat()
+            val h = bounds.height().toFloat()
+            if (w <= 0f || h <= 0f) return
+            if (bounds.width() != lastW || bounds.height() != lastH) {
+                lastW = bounds.width()
+                lastH = bounds.height()
+                rebuild(w, h)
+            }
+            c.save()
+            c.translate(bounds.left.toFloat(), bounds.top.toFloat())
+            if (glowAlpha > 0.01f) {
+                val gl = cachedGlow ?: PerseidGlowAtlas.corner(resources.displayMetrics.density, radius).also { cachedGlow = it }
+                bmpP.alpha = a1
+                c.drawBitmap(gl, null, dst1, bmpP)
+                if (topOnly) {
+                    c.save()
+                    c.scale(-1f, 1f, w * 0.5f, 0f)
+                    bmpP.alpha = a2
+                    c.drawBitmap(gl, null, dst1, bmpP)
+                    c.restore()
+                } else {
+                    c.save()
+                    c.translate(0f, h)
+                    c.scale(-1f, -1f)
+                    bmpP.alpha = a2
+                    c.drawBitmap(gl, null, dst2, bmpP)
+                    c.restore()
+                }
+            }
+            if (drawRim) {
+                if (topOnly) c.drawPath(rimPath, rimP)
+                else c.drawRoundRect(rimRect, radius, radius, rimP)
+                if (sheenX2 > sheenX1 + 8f) c.drawLine(sheenX1, sheenY, sheenX2, sheenY, sheenP)
+            }
+            c.restore()
+        }
+
+        override fun setAlpha(a: Int) {}
+        override fun setColorFilter(cf: ColorFilter?) {}
+
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    // Sleek cosmic starlight horizon crest crowning the bottom nav bar (precomputed in onSizeChanged, 0 alloc onDraw)
+    private inner class NavPerseidHorizonView : View(this@MainActivity) {
+        private val barFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF080B13.toInt() }
+        private val glowP = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val lineP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val starP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xD8E0F2FE.toInt() }
+        private val starPaths = Path()
+        private var lineY = 0f
+
+        init {
+            isClickable = false
+            isFocusable = false
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w <= 0 || h <= 0) return
+            val d = resources.displayMetrics.density
+            val wf = w.toFloat()
+            val hf = h.toFloat()
+            lineY = hf - 1.2f * d
+            glowP.shader = LinearGradient(
+                0f, 0f, 0f, hf,
+                intArrayOf(0x004F46E5, 0x1A38BDF8, 0x325EEAD4),
+                floatArrayOf(0f, 0.56f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            lineP.strokeWidth = 1.05f * d
+            lineP.shader = LinearGradient(
+                0f, 0f, wf, 0f,
+                intArrayOf(0x184F46E5, 0x627DD3FC, 0x90E0F2FE.toInt(), 0x625EEAD4, 0x184F46E5),
+                floatArrayOf(0f, 0.26f, 0.50f, 0.74f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            starPaths.reset()
+            val xs = floatArrayOf(wf * 0.16f, wf * 0.84f)
+            val r = 2.4f * d
+            for (sx in xs) {
+                val sy = lineY
+                starPaths.moveTo(sx, sy - r)
+                starPaths.quadTo(sx, sy, sx + r, sy)
+                starPaths.quadTo(sx, sy, sx, sy + r)
+                starPaths.quadTo(sx, sy, sx - r, sy)
+                starPaths.quadTo(sx, sy, sx, sy - r)
+                starPaths.close()
+            }
+        }
+
+        override fun onDraw(c: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            c.drawRect(0f, lineY, w, h, barFill)
+            c.drawRect(0f, 0f, w, lineY, glowP)
+            c.drawLine(0f, lineY, w, lineY, lineP)
+            c.drawPath(starPaths, starP)
+        }
+    }
+
+    // Procedural TPDF-dithered Bortle 1-2 Milky Way Nebula Sky: domain-warped organic star-clouds, warm golden Galactic Core, sapphire arms & dark Great Rift dust lane — ZERO static .png star dots (1 GPU blit, 0 banding)
+    private inner class PerseidSkyDrawable : Drawable() {
+        private val bgP = Paint().apply { color = BG }
+        private val bmpP = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val dst = RectF()
+        private var cachedSky: Bitmap? = null
+        private var skyH = 0f
+        private var lastW = -1
+        private var lastH = -1
+        private var lastTop = -1
+
+        private fun bakeSky(vw: Int, sh: Float) {
+            // Pure smooth nebula/Milky Way canvas (all stars are rendered LIVE at native screen DPI in PerseidFxView!)
+            val bw = Math.min(vw, 280).coerceAtLeast(160)
+            val bh = ((sh / vw.coerceAtLeast(1)) * bw).toInt().coerceIn(140, 440)
+            val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+            val px = IntArray(bw * bh)
+            val invW = 1f / bw.toFloat()
+            val invH = 1f / bh.toFloat()
+            var seed = 0x109B01DE
+            var idx = 0
+
+            for (y in 0 until bh) {
+                val v = y * invH
+                // Smoothstep vertical melt into pure OLED BG (#070708) at the bottom
+                val vf = (1f - v).coerceIn(0f, 1f)
+                val skyMask = vf * vf * (3f - 2f * vf)
+                val baseR = 7f
+                val baseG = 7f + 5f * skyMask
+                val baseB = 8f + 19f * skyMask
+
+                for (x in 0 until bw) {
+                    val u = x * invW
+                    // Milky Way river centerline sweeping lower-left (0.76) -> upper-right (0.12)
+                    val s = u * 0.78f + (1f - v) * 0.62f
+                    val t = v - (0.76f - u * 0.64f)
+
+                    // 3-octave domain-warped cosmic cloud wisps (using SIN_LUT -> ~3ms total once!)
+                    val n1 = 0.5f + 0.5f * fastSin(s * 8.6f + t * 4.8f + 0.7f) * fastSin(s * 5.8f - t * 10.4f + 2.1f)
+                    val n2 = 0.5f + 0.5f * fastSin(s * 17.5f - t * 21.5f + 1.4f) * fastSin(s * 13.2f + t * 16.4f + 4.0f)
+                    val n3 = 0.5f + 0.5f * fastSin(s * 34.0f + t * 38.0f + 2.6f)
+                    val cloud = n1 * 0.50f + n2 * 0.34f + n3 * 0.16f
+
+                    // Organic billowing warp along the Milky Way river
+                    val tWarp = t + (n1 - 0.5f) * 0.11f + (n2 - 0.5f) * 0.045f
+
+                    // Broad outer sapphire starlight halo
+                    val ht = tWarp / 0.44f
+                    val halo = if (ht > -1f && ht < 1f) { val q = 1f - ht * ht; q * q } else 0f
+
+                    // Luminous inner Milky Way star-clouds
+                    val bt = tWarp / 0.25f
+                    val band = if (bt > -1f && bt < 1f) { val q = 1f - bt * bt; q * q } else 0f
+
+                    // Iconic dark cosmic dust lane (Great Rift) carving through the middle of the Milky Way!
+                    val rt = (tWarp - 0.012f + (n2 - 0.5f) * 0.055f) / 0.072f
+                    val rift = if (rt > -1f && rt < 1f) {
+                        val q = 1f - rt * rt
+                        q * q * (0.58f + 0.42f * n3)
+                    } else 0f
+
+                    // Warm champagne-gold Galactic Core near lower-mid -> cool silver-sapphire upper arm + faint H-alpha rose
+                    val coreW = (1f - s * 0.82f).coerceIn(0f, 1f)
+                    val haloAmt = halo * (0.52f + 0.48f * n1) * skyMask
+                    val cloudAmt = band * (0.38f + 0.92f * cloud) * (1f - rift * 0.78f) * skyMask
+                    val nebAmt = band * n2 * n3 * (1f - rift) * skyMask
+
+                    var rF = baseR + haloAmt * 18f + cloudAmt * (34f + coreW * 38f) + nebAmt * 26f
+                    var gF = baseG + haloAmt * 32f + cloudAmt * (52f + coreW * 12f) + nebAmt * 12f
+                    var bF = baseB + haloAmt * 66f + cloudAmt * (98f - coreW * 34f) + nebAmt * 34f
+
+                    // Subtle 1-LSB TPDF dither so OLED displays have zero color banding
+                    seed = seed * 1664525 + 1013904223
+                    val t1 = ((seed ushr 16) and 0xFF)
+                    seed = seed * 1664525 + 1013904223
+                    val t2 = ((seed ushr 16) and 0xFF)
+                    val dth = (t1 - t2) shr 8
+
+                    val r = (rF.toInt() + dth).coerceIn(0, 255)
+                    val g = (gF.toInt() + dth).coerceIn(0, 255)
+                    val b = (bF.toInt() + dth).coerceIn(0, 255)
+                    px[idx++] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
+            }
+            bmp.setPixels(px, 0, bw, 0, 0, bw, bh)
+            cachedSky?.recycle()
+            cachedSky = bmp
+        }
+
+        override fun draw(c: Canvas) {
+            val w = bounds.width()
+            val h = bounds.height()
+            if (w <= 0 || h <= 0) return
+            if (w != lastW || h != lastH || insetTop != lastTop) {
+                lastW = w
+                lastH = h
+                lastTop = insetTop
+                skyH = Math.min(h.toFloat(), 620f * resources.displayMetrics.density + insetTop)
+                bakeSky(w, skyH)
+                dst.set(bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), bounds.top + skyH)
+            }
+            c.drawRect(bounds, bgP)
+            cachedSky?.let { if (!it.isRecycled) c.drawBitmap(it, null, dst, bmpP) }
+        }
+
+        override fun setAlpha(a: Int) {}
+        override fun setColorFilter(cf: ColorFilter?) {}
+
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun getOpacity(): Int = PixelFormat.OPAQUE
+    }
+
+    // Living Dark-Sky Perseid Renderer: 215 Native-Resolution Multi-Frequency Twinkling Stars (Milky Way River + 32 4-Point Diamond Jewel Stars, 0 .png blur!) + Unified Parallel Green/Cyan/Gold Perseid Meteors + Terminal Flares, Micro-Sparks & Emerald Ionization Trains (0 alloc, 0 trig, 0 sqrt in onDraw)
+    private inner class PerseidFxView : View(this@MainActivity) {
+        private val maxMeteors = 10
+        private val normalMeteors = 5
+        private val pinStarCount = 184   // Crisp native-pixel twinkling stars (124 along Milky Way + 60 open dark sky)
+        private val jewelStarCount = 32  // Luminous 1st-magnitude 4-point diamond jewel stars with subtle 3D parallax
+
+        // Meteor & persistent ionization train pool (flat primitive arrays -> 0 alloc)
+        private val mState = IntArray(maxMeteors)      // 0 = waiting, 1 = streaking, 2 = lingering emerald ionization train
+        private val mTimer = FloatArray(maxMeteors)
+        private val mDur = FloatArray(maxMeteors)
+        private val mStartX = FloatArray(maxMeteors)
+        private val mStartY = FloatArray(maxMeteors)
+        private val mEndX = FloatArray(maxMeteors)
+        private val mEndY = FloatArray(maxMeteors)
+        private val mTravel = FloatArray(maxMeteors)
+        private val mAngDeg = FloatArray(maxMeteors)
+        private val mTailMax = FloatArray(maxMeteors)
+        private val mHalfW = FloatArray(maxMeteors)
+        private val mHue = IntArray(maxMeteors)        // 0 = Perseid emerald green, 1 = ionized cyan, 2 = green-to-gold bolide
+        private val mTier = IntArray(maxMeteors)       // 0 = quick Perseid, 1 = sweeping bright Perseid, 2 = fireball bolide
+        private val mFlareU = FloatArray(maxMeteors)
+        private val mFlareAmp = FloatArray(maxMeteors)
+        private val mTrainDur = FloatArray(maxMeteors)
+        private val mDriftX = FloatArray(maxMeteors)
+        private val mDriftY = FloatArray(maxMeteors)
+
+        // Native-resolution pinpoint live stars (2-frequency organic atmospheric scintillation!)
+        private val stX = FloatArray(pinStarCount)
+        private val stY = FloatArray(pinStarCount)
+        private val stR = FloatArray(pinStarCount)
+        private val stP1 = FloatArray(pinStarCount)
+        private val stS1 = FloatArray(pinStarCount)
+        private val stP2 = FloatArray(pinStarCount)
+        private val stS2 = FloatArray(pinStarCount)
+        private val stCol = IntArray(pinStarCount)
+        private val stMaxA = FloatArray(pinStarCount)
+
+        // Luminous 1st-magnitude jewel stars (4-point diffraction diamond sprites, gentle breathing sparkle + parallax)
+        private val jsX = FloatArray(jewelStarCount)
+        private val jsY = FloatArray(jewelStarCount)
+        private val jsHalf = FloatArray(jewelStarCount)
+        private val jsP1 = FloatArray(jewelStarCount)
+        private val jsS1 = FloatArray(jewelStarCount)
+        private val jsP2 = FloatArray(jewelStarCount)
+        private val jsS2 = FloatArray(jewelStarCount)
+        private val jsKind = IntArray(jewelStarCount)
+        private val jsMaxA = FloatArray(jewelStarCount)
+
+        private val spriteP = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val starP = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val dst = RectF()
+        private var inited = false
+        private var running = false
+        private var lastMs = 0L
+        private var elapsed = 0f
+        private var rngState = 0x1095A120
+        var scrollShift = 0f
+
+        init {
+            isClickable = false
+            isFocusable = false
+            visibility = View.GONE
+        }
+
+        private fun nextRand(): Float {
+            rngState = rngState * 1664525 + 1013904223
+            return ((rngState ushr 8) and 0xFFFFFF) / 16777216f
+        }
+
+        private fun activeMeteors(): Int = if (perStorm) maxMeteors else normalMeteors
+
+        // Spawns a Perseid anywhere across the sky sweeping uniformly top-right -> bottom-left (~133°..144° from distant off-screen radiant!)
+        private fun launchMeteor(i: Int, w: Float, h: Float, d: Float) {
+            val rx = w * 2.95f
+            val ry = -w * 1.95f
+            val skySpan = Math.min(h * 0.48f, 380f * d)
+
+            val sx = (0.24f + nextRand() * 0.84f) * w
+            val sy = insetTop.toFloat() - 8f * d + nextRand() * skySpan
+
+            val dx = sx - rx
+            val dy = sy - ry
+            val invLen = 1f / Math.sqrt((dx * dx + dy * dy).toDouble()).toFloat()
+            val ux = dx * invLen
+            val uy = dy * invLen
+            val deg = (Math.atan2(uy.toDouble(), ux.toDouble()) * (180.0 / Math.PI)).toFloat()
+
+            val r = nextRand()
+            val tier = when {
+                r < (if (perStorm) 0.32f else 0.20f) -> 2  // Showstopper green-to-gold / bright emerald bolide fireball
+                r < 0.64f -> 1                             // Sweeping bright Perseid (vivid emerald green / cyan)
+                else -> 0                                  // Quick razor-sharp Perseid streak
+            }
+
+            val travel: Float
+            when (tier) {
+                0 -> {
+                    travel = (95f + nextRand() * 105f) * d
+                    mTailMax[i] = (travel * (0.50f + nextRand() * 0.22f)).coerceIn(54f * d, 135f * d)
+                    mHalfW[i] = (2.6f + nextRand() * 1.0f) * d
+                    mDur[i] = 0.26f + nextRand() * 0.20f
+                    mHue[i] = if (nextRand() < 0.64f) 0 else 1 // Mostly Perseid emerald-green & ionized cyan
+                    mFlareAmp[i] = 0f
+                    mFlareU[i] = 0.65f
+                    mTrainDur[i] = 0f
+                }
+                1 -> {
+                    travel = (175f + nextRand() * 150f) * d
+                    mTailMax[i] = (travel * (0.52f + nextRand() * 0.22f)).coerceIn(92f * d, Math.min(w * 0.64f, 225f * d))
+                    mHalfW[i] = (3.5f + nextRand() * 1.2f) * d
+                    mDur[i] = 0.42f + nextRand() * 0.28f
+                    mHue[i] = if (nextRand() < 0.68f) 0 else 1 // Iconic Perseid green + turquoise-cyan
+                    mFlareAmp[i] = 0.35f
+                    mFlareU[i] = 0.56f + nextRand() * 0.18f
+                    mTrainDur[i] = 0f
+                }
+                else -> {
+                    travel = (240f + nextRand() * 165f) * d
+                    mTailMax[i] = (travel * (0.56f + nextRand() * 0.22f)).coerceIn(138f * d, Math.min(w * 0.78f, 285f * d))
+                    mHalfW[i] = (4.8f + nextRand() * 1.4f) * d
+                    mDur[i] = 0.56f + nextRand() * 0.34f
+                    mHue[i] = if (nextRand() < 0.62f) 2 else 0 // Multi-color green->gold fireball OR vivid emerald bolide!
+                    mFlareAmp[i] = 1.05f
+                    mFlareU[i] = 0.60f + nextRand() * 0.15f
+                    mTrainDur[i] = 1.85f + nextRand() * 1.15f
+                }
+            }
+
+            mStartX[i] = sx
+            mStartY[i] = sy
+            mEndX[i] = sx + ux * travel
+            mEndY[i] = sy + uy * travel
+            mTravel[i] = travel
+            mAngDeg[i] = deg
+            mTier[i] = tier
+            mDriftX[i] = (-3.5f - nextRand() * 4.5f) * d
+            mDriftY[i] = (1.5f + nextRand() * 3.5f) * d
+            mTimer[i] = 0f
+            mState[i] = 1
+        }
+
+        private fun seedParticles(w: Int, h: Int) {
+            val d = resources.displayMetrics.density
+            PerseidSpriteAtlas.ensure()
+            for (i in 0 until maxMeteors) {
+                mState[i] = 0
+                mTimer[i] = 0f
+                mDur[i] = when (i) {
+                    0 -> 0.15f
+                    1 -> 0.80f
+                    2 -> 1.60f
+                    3 -> 2.40f
+                    4 -> 3.25f
+                    else -> 0.30f + (i - 4) * 0.36f
+                }
+            }
+
+            val skyH = Math.min(h.toFloat(), 620f * d + insetTop)
+            val cols = intArrayOf(0xFFFFFF, 0xFFFFFF, 0xDCEBFF, 0xB8DCFF, 0xFFF4DF, 0xFFE0B2, 0xC8F7E8)
+
+            // 1. 184 LIVE native-resolution pinpoint stars: 124 densely shimmering along the Milky Way river + 60 across clear dark sky
+            for (i in 0 until pinStarCount) {
+                val u = nextRand()
+                val v: Float
+                if (i < 124) {
+                    val bandY = 0.76f - u * 0.64f
+                    var spread = (nextRand() + nextRand() - 1f) * 0.25f
+                    // Respect the Great Rift dark dust lane slightly for organic contrast
+                    if (Math.abs(spread) < 0.032f && nextRand() < 0.65f) {
+                        spread += if (spread >= 0f) 0.055f else -0.055f
+                    }
+                    v = (bandY + spread).coerceIn(0.01f, 0.90f)
+                } else {
+                    v = nextRand() * 0.88f
+                }
+                val vf = (1f - v / 0.92f).coerceIn(0f, 1f)
+                val fadeBot = vf * vf * (3f - 2f * vf)
+                stX[i] = u * w
+                stY[i] = v * skyH
+                stR[i] = (0.50f + nextRand() * 0.72f) * d
+                stP1[i] = nextRand() * 6.283f
+                stS1[i] = 0.85f + nextRand() * 1.95f
+                stP2[i] = nextRand() * 6.283f
+                stS2[i] = 2.6f + nextRand() * 4.2f
+                stCol[i] = cols[i % cols.size]
+                stMaxA[i] = (115f + nextRand() * 130f) * fadeBot
+            }
+
+            // 2. 32 LIVE luminous 1st-magnitude 4-point diamond jewel stars (half along Milky Way, half open sky)
+            for (i in 0 until jewelStarCount) {
+                val u = 0.03f + nextRand() * 0.94f
+                val v = if (i < 16) {
+                    val bandY = 0.74f - u * 0.62f
+                    (bandY + (nextRand() + nextRand() - 1f) * 0.22f).coerceIn(0.03f, 0.76f)
+                } else {
+                    0.03f + nextRand() * 0.72f
+                }
+                val vf = (1f - v / 0.82f).coerceIn(0f, 1f)
+                val fadeBot = vf * vf * (3f - 2f * vf)
+                jsX[i] = u * w
+                jsY[i] = v * skyH
+                jsHalf[i] = (4.8f + nextRand() * 4.6f) * d
+                jsP1[i] = nextRand() * 6.283f
+                jsS1[i] = 0.75f + nextRand() * 1.55f
+                jsP2[i] = nextRand() * 6.283f
+                jsS2[i] = 2.9f + nextRand() * 3.8f
+                jsKind[i] = when {
+                    i % 7 == 0 -> 3 // Amber gold
+                    i % 5 == 0 -> 2 // Warm ivory
+                    i % 2 == 0 -> 0 // Sapphire blue-white
+                    else -> 1       // Pure diamond white
+                }
+                jsMaxA[i] = (175f + nextRand() * 75f) * fadeBot
+            }
+            inited = true
+        }
+
+        private val ticker = object : Runnable {
+            override fun run() {
+                if (!running) return
+                val now = SystemClock.uptimeMillis()
+                val diff = now - lastMs
+                if (diff < 12L) {
+                    postOnAnimation(this)
+                    return
+                }
+                val dt = (diff / 1000f).coerceIn(0.001f, 0.05f)
+                lastMs = now
+                elapsed += dt
+                if (elapsed > 3600f) elapsed -= 3600f
+                val w = width.toFloat()
+                val h = height.toFloat()
+                if (inited && w > 0f && h > 0f) {
+                    val d = resources.displayMetrics.density
+                    val storm = perStorm
+                    val cnt = activeMeteors()
+                    for (i in 0 until cnt) {
+                        mTimer[i] += dt
+                        when (mState[i]) {
+                            0 -> if (mTimer[i] >= mDur[i]) launchMeteor(i, w, h, d)
+                            1 -> if (mTimer[i] >= mDur[i]) {
+                                if (mTier[i] == 2 && mTrainDur[i] > 0.1f) {
+                                    mState[i] = 2
+                                    mTimer[i] = 0f
+                                } else {
+                                    mState[i] = 0
+                                    mTimer[i] = 0f
+                                    mDur[i] = if (storm) (0.14f + nextRand() * 0.62f) else (0.65f + nextRand() * 1.65f)
+                                }
+                            }
+                            2 -> if (mTimer[i] >= mTrainDur[i]) {
+                                mState[i] = 0
+                                mTimer[i] = 0f
+                                mDur[i] = if (storm) (0.18f + nextRand() * 0.68f) else (0.75f + nextRand() * 1.75f)
+                            }
+                        }
+                    }
+                }
+                invalidate()
+                postOnAnimation(this)
+            }
+        }
+
+        fun setActive(on: Boolean) {
+            if (on) {
+                visibility = View.VISIBLE
+                if (!inited && width > 0 && height > 0) seedParticles(width, height)
+                if (!running) {
+                    running = true
+                    lastMs = SystemClock.uptimeMillis()
+                    postOnAnimation(ticker)
+                }
+            } else {
+                running = false
+                removeCallbacks(ticker)
+                visibility = View.GONE
+            }
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w > 0 && h > 0 && (running || visibility == View.VISIBLE)) seedParticles(w, h)
+        }
+
+        override fun onDetachedFromWindow() {
+            super.onDetachedFromWindow()
+            running = false
+            removeCallbacks(ticker)
+        }
+
+        override fun onDraw(c: Canvas) {
+            if (!inited) return
+            val h = height.toFloat()
+            val d = resources.displayMetrics.density
+
+            // 1. 184 LIVE native-resolution twinkling Milky Way & dark-sky stars (2-frequency organic atmospheric scintillation!)
+            val pinShift = scrollShift * 0.03f
+            for (i in 0 until pinStarCount) {
+                val syPos = stY[i] - pinShift
+                if (syPos < -4f || syPos > h + 4f) continue
+                val baseA = stMaxA[i]
+                if (baseA < 8f) continue
+                val w1 = 0.5f + 0.5f * fastSin(elapsed * stS1[i] + stP1[i])
+                val w2 = 0.5f + 0.5f * fastSin(elapsed * stS2[i] + stP2[i])
+                val tw = 0.24f + 0.76f * (w1 * 0.62f + w1 * w2 * 0.38f)
+                val a = (tw * baseA).toInt().coerceIn(8, 250)
+                starP.color = (a shl 24) or stCol[i]
+                c.drawCircle(stX[i], syPos, stR[i], starP)
+            }
+
+            // 2. 32 LIVE luminous 1st-magnitude 4-point diamond jewel stars (subtle 3D scroll parallax + organic breathing sparkle!)
+            val jSprites = PerseidSpriteAtlas.starSprites
+            if (jSprites != null) {
+                val jewelShift = scrollShift * 0.068f
+                for (i in 0 until jewelStarCount) {
+                    val jyPos = jsY[i] - jewelShift
+                    val baseR = jsHalf[i]
+                    if (jyPos < -baseR || jyPos > h + baseR) continue
+                    val baseA = jsMaxA[i]
+                    if (baseA < 12f) continue
+                    val w1 = 0.5f + 0.5f * fastSin(elapsed * jsS1[i] + jsP1[i])
+                    val w2 = 0.5f + 0.5f * fastSin(elapsed * jsS2[i] + jsP2[i])
+                    val tw = 0.36f + 0.64f * (w1 * 0.58f + w1 * w2 * 0.42f)
+                    val half = baseR * (0.82f + 0.34f * tw)
+                    spriteP.alpha = (tw * baseA).toInt().coerceIn(14, 255)
+                    dst.set(jsX[i] - half, jyPos - half, jsX[i] + half, jyPos + half)
+                    c.drawBitmap(jSprites[jsKind[i]], null, dst, spriteP)
+                }
+            }
+
+            // 3. Parallel-sweeping iconic Perseid green/cyan/bolide meteors + terminal flares + micro-sparks + emerald ionization trains (0 alloc, 0 sqrt!)
+            val sGreen = PerseidSpriteAtlas.streakGreen ?: return
+            val sCyan = PerseidSpriteAtlas.streakCyan ?: return
+            val sBolide = PerseidSpriteAtlas.streakBolide ?: return
+            val hGreen = PerseidSpriteAtlas.headGreenGlint ?: return
+            val hGold = PerseidSpriteAtlas.headGoldGlint ?: return
+            val trMist = PerseidSpriteAtlas.trainMist ?: return
+
+            val mShift = scrollShift * 0.14f
+            val cnt = activeMeteors()
+            for (i in 0 until cnt) {
+                when (mState[i]) {
+                    1 -> {
+                        val u = (mTimer[i] / mDur[i]).coerceIn(0f, 1f)
+                        val pos = u * (1.10f - 0.10f * u)
+                        val sx = mStartX[i]
+                        val sy = mStartY[i] - mShift
+                        val ex = mEndX[i]
+                        val ey = mEndY[i] - mShift
+                        val dxPath = ex - sx
+                        val dyPath = ey - sy
+                        val hx = sx + dxPath * pos
+                        val hy = sy + dyPath * pos
+
+                        // Crisp ignition -> bright high-velocity Perseid flight -> clean burnout + terminal atmospheric flare
+                        val rise = (u / 0.15f).coerceIn(0f, 1f)
+                        val fall = ((1f - u) / 0.32f).coerceIn(0f, 1f)
+                        val df = (u - mFlareU[i]) / 0.13f
+                        val flare = if (mFlareAmp[i] > 0f && df > -1f && df < 1f) {
+                            val q = 1f - df * df
+                            q * q * mFlareAmp[i]
+                        } else 0f
+                        val env = (rise * fall * (0.76f + 0.24f * fall) + flare * 0.52f).coerceIn(0f, 1f)
+                        if (env <= 0.01f) continue
+
+                        val distTraveled = mTravel[i] * pos
+                        val curTail = Math.min(distTraveled, mTailMax[i]) * (0.42f + 0.58f * fall)
+                        val hw = mHalfW[i] * (0.74f + 0.26f * env + flare * 0.30f)
+
+                        val bmp = when (mHue[i]) { 0 -> sGreen; 1 -> sCyan; else -> sBolide }
+                        val maxA = when (mTier[i]) { 0 -> 215f; 1 -> 246f; else -> 255f }
+                        spriteP.alpha = (env * maxA).toInt().coerceIn(0, 255)
+                        c.save()
+                        c.translate(hx, hy)
+                        c.rotate(mAngDeg[i])
+                        dst.set(-curTail, -hw, hw * 0.55f, hw)
+                        c.drawBitmap(bmp, null, dst, spriteP)
+                        c.restore()
+
+                        // Incandescent pinpoint head & blooming 4-point optical diffraction glint
+                        val tierHeadScale = when (mTier[i]) { 0 -> 1.25f; 1 -> 1.65f; else -> 2.15f }
+                        val headR = hw * (tierHeadScale + flare * 2.05f)
+                        val hBmp = if (mHue[i] == 2) hGold else hGreen
+                        val headA = ((env * (if (mTier[i] == 0) 175f else 238f)) + flare * 95f).toInt().coerceIn(0, 255)
+                        spriteP.alpha = headA
+                        dst.set(hx - headR, hy - headR, hx + headR, hy + headR)
+                        c.drawBitmap(hBmp, null, dst, spriteP)
+
+                        // Tiny glowing fragmentation micro-sparks trailing right behind bright bolides (0 alloc!)
+                        if (mTier[i] == 2 && env > 0.30f) {
+                            val spA = (env * 195f).toInt().coerceIn(0, 220)
+                            val spCol = if (mHue[i] == 2) 0xFEF08A else 0x6EE7B7
+                            for (k in 1..3) {
+                                val back = (pos - k * 0.048f).coerceAtLeast(0f)
+                                val jit = ((k * 1.7f - 3.4f) * (0.6f + flare) * d)
+                                val pxSp = sx + dxPath * back + jit
+                                val pySp = sy + dyPath * back - jit * 0.6f
+                                starP.color = ((spA / k) shl 24) or spCol
+                                c.drawCircle(pxSp, pySp, (1.15f - k * 0.22f) * d, starP)
+                            }
+                        }
+                    }
+                    2 -> {
+                        // Ghostly glowing 557.7nm oxygen emerald-green persistent ionization train drifting in upper-atmospheric wind!
+                        val tu = (mTimer[i] / mTrainDur[i]).coerceIn(0f, 1f)
+                        val inv = 1f - tu
+                        val al = (inv * inv * 138f).toInt().coerceIn(0, 145)
+                        if (al < 3) continue
+                        val drift = mTimer[i]
+                        val sx = mStartX[i] + mDriftX[i] * drift
+                        val sy = mStartY[i] - mShift + mDriftY[i] * drift
+                        val ex = mEndX[i] + mDriftX[i] * drift * 1.25f
+                        val ey = mEndY[i] - mShift + mDriftY[i] * drift * 1.25f
+                        val midX = sx + (ex - sx) * 0.58f
+                        val midY = sy + (ey - sy) * 0.58f
+                        val len = mTravel[i] * 0.68f
+                        val halfH = (2.1f + tu * 4.4f) * d
+
+                        spriteP.alpha = al
+                        c.save()
+                        c.translate(midX, midY)
+                        c.rotate(mAngDeg[i])
+                        dst.set(-len * 0.5f, -halfH, len * 0.5f, halfH)
+                        c.drawBitmap(trMist, null, dst, spriteP)
+                        c.restore()
+                    }
+                }
+            }
+        }
+    }
+
+    // Crisp minimalist shooting-star / meteor vector icon (precomputed in onSizeChanged, 0 alloc onDraw, API 26+)
+    private fun meteorIcon(tint: Int = 0xFF5EEAD4.toInt()): View = object : View(this@MainActivity) {
+        private val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = tint
+            style = Paint.Style.FILL
+        }
+        private val tailP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = (tint and 0x00FFFFFF) or 0xAA000000.toInt()
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val headPath = Path()
+        private val tailPath = Path()
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            headPath.reset()
+            tailPath.reset()
+            val wf = w.toFloat()
+            val hf = h.toFloat()
+            val s = Math.min(wf, hf)
+            tailP.strokeWidth = Math.max(1f, s * 0.11f)
+            // Shooting star head in lower-left (4-point diamond star)
+            val cx = wf * 0.30f
+            val cy = hf * 0.70f
+            val r = s * 0.27f
+            headPath.moveTo(cx, cy - r)
+            headPath.quadTo(cx, cy, cx + r, cy)
+            headPath.quadTo(cx, cy, cx, cy + r)
+            headPath.quadTo(cx, cy, cx - r, cy)
+            headPath.quadTo(cx, cy, cx, cy - r)
+            headPath.close()
+            // Sleek diagonal plasma trails sweeping from upper-right radiant
+            tailPath.moveTo(cx + s * 0.12f, cy - s * 0.12f)
+            tailPath.lineTo(wf * 0.88f, hf * 0.12f)
+            tailPath.moveTo(cx + s * 0.22f, cy - s * 0.02f)
+            tailPath.lineTo(wf * 0.78f, hf * 0.40f)
+            tailPath.moveTo(cx + s * 0.02f, cy - s * 0.22f)
+            tailPath.lineTo(wf * 0.60f, hf * 0.22f)
+        }
+
+        override fun onDraw(c: Canvas) {
+            c.drawPath(tailPath, tailP)
+            c.drawPath(headPath, fillP)
+        }
+    }
+
     private fun isWinterSeason(): Boolean {
         val c = Calendar.getInstance()
         val m = c.get(Calendar.MONTH)
@@ -6289,13 +7337,22 @@ class MainActivity : Activity() {
         return (m == Calendar.MARCH && d >= 25) || (m == Calendar.APRIL && d <= 10)
     }
 
-    // Active seasonal theme: 0 = Default, 1 = Winter, 2 = New Year, 3 = Halloween, 4 = Valentine's Day, 5 = Sakura
+    private fun isPerseidSeason(): Boolean {
+        val c = Calendar.getInstance()
+        val m = c.get(Calendar.MONTH)
+        val d = c.get(Calendar.DAY_OF_MONTH)
+        return m == Calendar.AUGUST && d in 11..13
+    }
+
+    // Active seasonal theme: 0 = Default, 1 = Winter, 2 = New Year, 3 = Halloween, 4 = Valentine's Day, 5 = Sakura, 6 = Perseid Meteor Shower
     private fun activeTheme(): Int {
+        if (perMode == 1) return 6
         if (sakMode == 1) return 5
         if (valMode == 1) return 4
         if (hwMode == 1) return 3
         if (nyMode == 1) return 2
         if (winterMode == 1) return 1
+        if (perMode == 0 && isPerseidSeason()) return 6
         if (sakMode == 0 && isSakuraSeason()) return 5
         if (valMode == 0 && isValentineSeason()) return 4
         if (hwMode == 0 && isHalloweenSeason()) return 3
@@ -6309,6 +7366,7 @@ class MainActivity : Activity() {
     private fun isHalloween(): Boolean = activeTheme() == 3
     private fun isValentine(): Boolean = activeTheme() == 4
     private fun isSakura(): Boolean = activeTheme() == 5
+    private fun isPerseid(): Boolean = activeTheme() == 6
 
     private fun wCard(): Int = when (activeTheme()) {
         1 -> 0xFF111622.toInt()
@@ -6316,6 +7374,7 @@ class MainActivity : Activity() {
         3 -> 0xFF131018.toInt()
         4 -> 0xFF170F13.toInt()
         5 -> 0xFF12131D.toInt()
+        6 -> 0xFF0E121E.toInt()
         else -> CARD
     }
     private fun wFolder(): Int = when (activeTheme()) {
@@ -6324,6 +7383,7 @@ class MainActivity : Activity() {
         3 -> 0xFF1B1523.toInt()
         4 -> 0xFF21141B.toInt()
         5 -> 0xFF191A28.toInt()
+        6 -> 0xFF141A2B.toInt()
         else -> 0xFF1A1A1E.toInt()
     }
     private fun wTxCard(): Int = when (activeTheme()) {
@@ -6332,6 +7392,7 @@ class MainActivity : Activity() {
         3 -> 0xFF110E16.toInt()
         4 -> 0xFF140D11.toInt()
         5 -> 0xFF10111A.toInt()
+        6 -> 0xFF0C101A.toInt()
         else -> CARD
     }
     private fun wNavBg(): Int = when (activeTheme()) {
@@ -6340,6 +7401,7 @@ class MainActivity : Activity() {
         3 -> 0xFF0C0910.toInt()
         4 -> 0xFF0E090C.toInt()
         5 -> 0xFF0A0B12.toInt()
+        6 -> 0xFF080B13.toInt()
         else -> BG
     }
     private fun wGhost(): Int = when (activeTheme()) {
@@ -6348,6 +7410,7 @@ class MainActivity : Activity() {
         3 -> 0xFF3E304C.toInt()
         4 -> 0xFF4C303D.toInt()
         5 -> 0xFF393349.toInt()
+        6 -> 0xFF28344E.toInt()
         else -> GHOST
     }
     private fun wKey(): Int = when (activeTheme()) {
@@ -6356,6 +7419,7 @@ class MainActivity : Activity() {
         3 -> 0xFF211A2B.toInt()
         4 -> 0xFF261920.toInt()
         5 -> 0xFF1C1D2B.toInt()
+        6 -> 0xFF161D30.toInt()
         else -> KEY
     }
     private fun wPillSel(): Int = when (activeTheme()) {
@@ -6364,6 +7428,7 @@ class MainActivity : Activity() {
         3 -> 0xFF2E223D.toInt()
         4 -> 0xFF361F2A.toInt()
         5 -> 0xFF28243A.toInt()
+        6 -> 0xFF1E2A44.toInt()
         else -> KEY
     }
     private fun wPillDim(): Int = when (activeTheme()) {
@@ -6372,6 +7437,7 @@ class MainActivity : Activity() {
         3 -> 0xFF1A1423.toInt()
         4 -> 0xFF1E1319.toInt()
         5 -> 0xFF161724.toInt()
+        6 -> 0xFF111829.toInt()
         else -> KEY
     }
     private fun wBadgeBg(): Int = when (activeTheme()) {
@@ -6380,6 +7446,7 @@ class MainActivity : Activity() {
         3 -> 0xFF281E36.toInt()
         4 -> 0xFF301C26.toInt()
         5 -> 0xFF242236.toInt()
+        6 -> 0xFF1B253D.toInt()
         else -> KEY
     }
     private fun wDarkFill(): Int = when (activeTheme()) {
@@ -6388,6 +7455,7 @@ class MainActivity : Activity() {
         3 -> 0xFF100C16.toInt()
         4 -> 0xFF120B0F.toInt()
         5 -> 0xFF0E0F18.toInt()
+        6 -> 0xFF0A0E19.toInt()
         else -> BG
     }
     private fun wDashedFill(): Int = when (activeTheme()) {
@@ -6396,6 +7464,7 @@ class MainActivity : Activity() {
         3 -> 0x660C0910
         4 -> 0x660E090C
         5 -> 0x660A0B12
+        6 -> 0x66080B13
         else -> BG
     }
     private fun wScrim(): Int = when (activeTheme()) {
@@ -6404,6 +7473,7 @@ class MainActivity : Activity() {
         3 -> 0xDE09060E.toInt()
         4 -> 0xDE0C070A.toInt()
         5 -> 0xDE080910.toInt()
+        6 -> 0xDE060810.toInt()
         else -> 0xE6070708.toInt()
     }
 
@@ -6412,6 +7482,7 @@ class MainActivity : Activity() {
     private var hwSky: HalloweenSkyDrawable? = null
     private var valSky: ValentineSkyDrawable? = null
     private var sakSky: SakuraSkyDrawable? = null
+    private var perSky: PerseidSkyDrawable? = null
 
     private fun updateWinterChrome() {
         val th = activeTheme()
@@ -6420,6 +7491,7 @@ class MainActivity : Activity() {
         val hw = th == 3
         val vt = th == 4
         val sk = th == 5
+        val pr = th == 6
         frame?.let { f ->
             when (th) {
                 1 -> {
@@ -6486,6 +7558,15 @@ class MainActivity : Activity() {
                         sakFront = sf
                     }
                 }
+                6 -> {
+                    val sky = perSky ?: PerseidSkyDrawable().also { perSky = it }
+                    if (f.background !== sky) f.background = sky
+                    if (perBack == null) {
+                        val pb = PerseidFxView()
+                        f.addView(pb, 1, FrameLayout.LayoutParams(MATCH, MATCH))
+                        perBack = pb
+                    }
+                }
                 else -> f.setBackgroundColor(BG)
             }
         }
@@ -6497,6 +7578,7 @@ class MainActivity : Activity() {
                 3 -> 0xFF150A22.toInt()
                 4 -> 0xFF1F0B15.toInt()
                 5 -> 0xFF12172E.toInt()
+                6 -> 0xFF050814.toInt()
                 else -> BG
             }
             @Suppress("DEPRECATION")
@@ -6509,6 +7591,7 @@ class MainActivity : Activity() {
             3 -> { hwBack?.scrollShift = sy; hwFront?.scrollShift = sy }
             4 -> { valBack?.scrollShift = sy; valFront?.scrollShift = sy }
             5 -> { sakBack?.scrollShift = sy; sakFront?.scrollShift = sy }
+            6 -> { perBack?.scrollShift = sy }
         }
         snowBack?.setActive(win)
         snowFront?.setActive(win)
@@ -6520,6 +7603,7 @@ class MainActivity : Activity() {
         valFront?.setActive(vt)
         sakBack?.setActive(sk)
         sakFront?.setActive(sk)
+        perBack?.setActive(pr)
         fabBg?.setStroke(dp(4), wNavBg())
     }
 
@@ -6531,6 +7615,7 @@ class MainActivity : Activity() {
         3 -> LayerDrawable(arrayOf(base, HalloweenOverlayDrawable(dp(18).toFloat(), false, frostAlpha, drawRim)))
         4 -> LayerDrawable(arrayOf(base, ValentineOverlayDrawable(dp(18).toFloat(), false, frostAlpha, drawRim)))
         5 -> LayerDrawable(arrayOf(base, SakuraOverlayDrawable(dp(18).toFloat(), false, frostAlpha, drawRim)))
+        6 -> LayerDrawable(arrayOf(base, PerseidOverlayDrawable(dp(18).toFloat(), false, frostAlpha, drawRim)))
         else -> base
     }
 
@@ -6546,6 +7631,7 @@ class MainActivity : Activity() {
             3 -> LayerDrawable(arrayOf(base, HalloweenOverlayDrawable(rad, topOnly = true, webAlpha = 0.84f, drawRim = true)))
             4 -> LayerDrawable(arrayOf(base, ValentineOverlayDrawable(rad, topOnly = true, filAlpha = 0.84f, drawRim = true)))
             5 -> LayerDrawable(arrayOf(base, SakuraOverlayDrawable(rad, topOnly = true, branchAlpha = 0.84f, drawRim = true)))
+            6 -> LayerDrawable(arrayOf(base, PerseidOverlayDrawable(rad, topOnly = true, glowAlpha = 0.84f, drawRim = true)))
             else -> base
         }
     }
@@ -6632,6 +7718,7 @@ class MainActivity : Activity() {
                     3 -> intArrayOf(0xF21E1529.toInt(), 0xF2100C16.toInt())
                     4 -> intArrayOf(0xF225131B.toInt(), 0xF2130A0E.toInt())
                     5 -> intArrayOf(0xF21A1B2A.toInt(), 0xF20F101A.toInt())
+                    6 -> intArrayOf(0xF212182A.toInt(), 0xF20A0D18.toInt())
                     else -> intArrayOf(0xF21B1C22.toInt(), 0xF20F1014.toInt())
                 },
                 null,
@@ -6645,6 +7732,7 @@ class MainActivity : Activity() {
                     3 -> intArrayOf(0x4AFB923C, 0x1C9333EA, 0x2AC084FC)
                     4 -> intArrayOf(0x4AFDA4AF, 0x1E9F1239, 0x2AF9C6D0)
                     5 -> intArrayOf(0x4AFBCFE8, 0x1A818CF8, 0x2AFFB7C5)
+                    6 -> intArrayOf(0x4A7DD3FC, 0x1A4F46E5, 0x2A5EEAD4)
                     else -> intArrayOf(0x40FFFFFF, 0x10FFFFFF, 0x22FFFFFF)
                 },
                 floatArrayOf(0f, 0.5f, 1f),
@@ -6937,6 +8025,8 @@ class MainActivity : Activity() {
     private var valPetals = false  // Petal shower mode ("Gül yağmuru") for Valentine's Day theme
     private var sakMode = 0        // 0 = Auto (Mar 25 - Apr 10), 1 = On, 2 = Off
     private var sakStorm = false   // Sakura storm mode ("Sakura fırtınası") for Sakura theme
+    private var perMode = 0        // 0 = Auto (Aug 11 - Aug 13), 1 = On, 2 = Off
+    private var perStorm = false   // Meteor storm mode ("Meteor fırtınası") for Perseid Meteor Shower theme
     private var cfgCorrupt = false // true when stored cfg couldn't be parsed: blocks all disk overwrites until restored/reset
     private var cfgRecovered = false // true once on startup if cfg was auto-repaired from cfg_bak
 
@@ -7200,6 +8290,10 @@ class MainActivity : Activity() {
         "Auto Mar 25 – Apr 10" to "25 Mar – 10 Nis arası otomatik",
         "Sakura storm" to "Sakura fırtınası",
         "Denser petals & stronger spring breeze" to "Daha yoğun yapraklar ve bahar rüzgârı",
+        "Perseid Meteor Shower" to "Perseid Meteor Yağmuru",
+        "Auto Aug 11 – Aug 13" to "11 – 13 Ağu arası otomatik",
+        "Meteor storm" to "Meteor fırtınası",
+        "Peak-hour meteors & bright fireballs" to "Daha sık meteorlar ve parlak ateş topları",
         "Auto" to "Oto",
         "On" to "Açık",
         "Off" to "Kapalı",
@@ -7256,6 +8350,7 @@ class MainActivity : Activity() {
     private var valFront: ValentineFxView? = null
     private var sakBack: SakuraFxView? = null
     private var sakFront: SakuraFxView? = null
+    private var perBack: PerseidFxView? = null
     private var successFx: SuccessCheckView? = null
     private var pendingQuit = false
     private var sheet: View? = null
@@ -7337,6 +8432,7 @@ class MainActivity : Activity() {
         valFront?.setActive(false)
         sakBack?.setActive(false)
         sakFront?.setActive(false)
+        perBack?.setActive(false)
         successFx?.stop()
         for (a in jig.values) a.pause()
     }
@@ -7618,7 +8714,9 @@ class MainActivity : Activity() {
             o.optInt("vm", 0).coerceIn(0, 2),
             o.optBoolean("vp", false),
             o.optInt("skm", 0).coerceIn(0, 2),
-            o.optBoolean("sks", false)
+            o.optBoolean("sks", false),
+            o.optInt("pm", 0).coerceIn(0, 2),
+            o.optBoolean("ps", false)
         )
     }
 
@@ -7640,6 +8738,8 @@ class MainActivity : Activity() {
         valPetals = c.valPetals
         sakMode = c.sakMode
         sakStorm = c.sakStorm
+        perMode = c.perMode
+        perStorm = c.perStorm
         cats.clear(); cats.addAll(c.cats)
         invalidateAccs()
         invalidateCats()
@@ -7665,7 +8765,7 @@ class MainActivity : Activity() {
             .put("nid", nid).put("ac", autoClose).put("vib", vibrate).put("lang", lang)
             .put("wm", winterMode).put("sh", snowHeavy).put("nym", nyMode).put("nyb", nyBurst)
             .put("hwm", hwMode).put("hws", hwSpooky).put("vm", valMode).put("vp", valPetals)
-            .put("skm", sakMode).put("sks", sakStorm)
+            .put("skm", sakMode).put("sks", sakStorm).put("pm", perMode).put("ps", perStorm)
             .put("cv", 1).put("cats", catsJson())
     }
 
@@ -8570,6 +9670,7 @@ class MainActivity : Activity() {
             3 -> SmoothDrawable(0xFF211A2B.toInt(), 0xFF120E17.toInt(), dp(18).toFloat())
             4 -> SmoothDrawable(0xFF271720.toInt(), 0xFF150C11.toInt(), dp(18).toFloat())
             5 -> SmoothDrawable(0xFF1E1E2E.toInt(), 0xFF11121B.toInt(), dp(18).toFloat())
+            6 -> SmoothDrawable(0xFF182034.toInt(), 0xFF0E1320.toInt(), dp(18).toFloat())
             else -> SmoothDrawable(0xFF1B1B1E.toInt(), 0xFF111113.toInt(), dp(18).toFloat())
         },
         box(WHITE)
@@ -9059,6 +10160,9 @@ class MainActivity : Activity() {
                         sakBack?.scrollShift = sy
                         sakFront?.scrollShift = sy
                     }
+                    6 -> {
+                        perBack?.scrollShift = sy
+                    }
                 }
             }
         }
@@ -9098,6 +10202,7 @@ class MainActivity : Activity() {
                     hwSky?.invalidateSelf()
                     valSky?.invalidateSelf()
                     sakSky?.invalidateSelf()
+                    perSky?.invalidateSelf()
                 }
                 if (sysChanged || imeChanged) {
                     applySheetInsets()
@@ -9189,6 +10294,7 @@ class MainActivity : Activity() {
             3 -> wrap.addView(NavHalloweenMistView(), lp(MATCH, dp(8)))
             4 -> wrap.addView(NavValentineTrimView(), lp(MATCH, dp(6)))
             5 -> wrap.addView(NavSakuraDriftView(), lp(MATCH, dp(6)))
+            6 -> wrap.addView(NavPerseidHorizonView(), lp(MATCH, dp(6)))
             else -> wrap.addView(View(this).apply { setBackgroundColor(BORDER) }, lp(MATCH, dp(1)))
         }
         val bar = LinearLayout(this).apply {
@@ -9223,6 +10329,12 @@ class MainActivity : Activity() {
                     arrayOf(
                         GradientDrawable().apply { setColor(wNavBg()) },
                         SakuraOverlayDrawable(0f, topOnly = false, branchAlpha = 0.46f, drawRim = false)
+                    )
+                )
+                6 -> background = LayerDrawable(
+                    arrayOf(
+                        GradientDrawable().apply { setColor(wNavBg()) },
+                        PerseidOverlayDrawable(0f, topOnly = false, glowAlpha = 0.46f, drawRim = false)
                     )
                 )
                 else -> setBackgroundColor(BG)
@@ -9391,7 +10503,8 @@ class MainActivity : Activity() {
                 2 -> sparkleIcon(0xDCFDE68A.toInt())
                 3 -> pumpkinIcon(0xE8FB923C.toInt())
                 4 -> heartIcon(0xECFB7185.toInt())
-                else -> sakuraIcon(0xECFFB7C5.toInt())
+                5 -> sakuraIcon(0xECFFB7C5.toInt())
+                else -> meteorIcon(0xEC5EEAD4.toInt())
             }
             lr.addView(ico, lp(dp(13), dp(13)).apply { setMargins(dp(6), dp(1), 0, 0) })
             col.addView(lr)
@@ -10906,7 +12019,8 @@ class MainActivity : Activity() {
                 2 -> sparkleIcon(0xDCFDE68A.toInt())
                 3 -> pumpkinIcon(0xE8FB923C.toInt())
                 4 -> heartIcon(0xECFB7185.toInt())
-                else -> sakuraIcon(0xECFFB7C5.toInt())
+                5 -> sakuraIcon(0xECFFB7C5.toInt())
+                else -> meteorIcon(0xEC5EEAD4.toInt())
             }
             lr.addView(ico, lp(dp(13), dp(13)).apply { setMargins(dp(6), dp(1), 0, 0) })
             col.addView(lr)
@@ -11004,6 +12118,10 @@ class MainActivity : Activity() {
             5 -> {
                 val base = s("Sakura theme")
                 if (sakStorm) "$base · ${s("Sakura storm")}" else base
+            }
+            6 -> {
+                val base = s("Perseid Meteor Shower")
+                if (perStorm) "$base · ${s("Meteor storm")}" else base
             }
             else -> s("Default")
         }
@@ -11193,6 +12311,7 @@ class MainActivity : Activity() {
                     if (hwMode == 1) hwMode = 0
                     if (valMode == 1) valMode = 0
                     if (sakMode == 1) sakMode = 0
+                    if (perMode == 1) perMode = 0
                 }
                 saveCfg()
                 updateWinterChrome()
@@ -11277,6 +12396,7 @@ class MainActivity : Activity() {
                     if (hwMode == 1) hwMode = 0
                     if (valMode == 1) valMode = 0
                     if (sakMode == 1) sakMode = 0
+                    if (perMode == 1) perMode = 0
                 }
                 saveCfg()
                 updateWinterChrome()
@@ -11359,6 +12479,7 @@ class MainActivity : Activity() {
                     if (nyMode == 1) nyMode = 0
                     if (valMode == 1) valMode = 0
                     if (sakMode == 1) sakMode = 0
+                    if (perMode == 1) perMode = 0
                 }
                 saveCfg()
                 updateWinterChrome()
@@ -11441,6 +12562,7 @@ class MainActivity : Activity() {
                     if (nyMode == 1) nyMode = 0
                     if (hwMode == 1) hwMode = 0
                     if (sakMode == 1) sakMode = 0
+                    if (perMode == 1) perMode = 0
                 }
                 saveCfg()
                 updateWinterChrome()
@@ -11523,6 +12645,7 @@ class MainActivity : Activity() {
                     if (nyMode == 1) nyMode = 0
                     if (hwMode == 1) hwMode = 0
                     if (valMode == 1) valMode = 0
+                    if (perMode == 1) perMode = 0
                 }
                 saveCfg()
                 updateWinterChrome()
@@ -11560,6 +12683,88 @@ class MainActivity : Activity() {
         sakCard.addView(stormRow, lp(MATCH, WRAP))
 
         root.addView(sakCard, lp(MATCH, WRAP).apply { setMargins(0, dp(12), 0, 0) })
+
+        // Perseid Meteor Shower grouped card: 3-stop sliding switch + Meteor storm toggle
+        val perCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = withWinterOverlay(box(wCard(), BORDER), frostAlpha = 0.42f, drawRim = true)
+        }
+
+        val perRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(12), dp(14))
+        }
+        val perCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val perTitle = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        perTitle.addView(meteorIcon(if (isPerseid()) 0xFF5EEAD4.toInt() else SUB), lp(dp(15), dp(15)).apply { setMargins(0, 0, dp(6), 0) })
+        perTitle.addView(tv("Perseid Meteor Shower", 15f, TEXT, true))
+        perCol.addView(perTitle)
+        perCol.addView(tv("Auto Aug 11 – Aug 13", 11.5f, SUB).apply { setPadding(0, dp(2), dp(8), 0) })
+        perRow.addView(perCol, lp(0, WRAP, 1f))
+
+        val perInitSlot = when (perMode) {
+            1 -> 0
+            0 -> 1
+            else -> 2
+        }
+        val perSlider = triSwitchCtl(
+            labels = arrayOf("On", "Auto", "Off"),
+            initialSlot = perInitSlot,
+            slotColors = intArrayOf(0xFF2DD4BF.toInt(), ACCENT, 0xFF343844.toInt())
+        ) { slot ->
+            val newMode = when (slot) {
+                0 -> 1
+                1 -> 0
+                else -> 2
+            }
+            if (perMode != newMode) {
+                perMode = newMode
+                if (newMode == 1) {
+                    if (winterMode == 1) winterMode = 0
+                    if (nyMode == 1) nyMode = 0
+                    if (hwMode == 1) hwMode = 0
+                    if (valMode == 1) valMode = 0
+                    if (sakMode == 1) sakMode = 0
+                }
+                saveCfg()
+                updateWinterChrome()
+                shownKey = -1
+                render()
+            }
+        }
+        perRow.addView(perSlider, lp(dp(156), dp(34)))
+        perCard.addView(perRow, lp(MATCH, WRAP))
+
+        perCard.addView(
+            View(this).apply { setBackgroundColor(0x18FFFFFF) },
+            lp(MATCH, dp(1)).apply { setMargins(dp(16), 0, dp(16), 0) }
+        )
+
+        val perStormRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            alpha = if (isPerseid()) 1f else 0.55f
+        }
+        val perStormCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        perStormCol.addView(tv("Meteor storm", 14.5f, TEXT))
+        perStormCol.addView(tv("Peak-hour meteors & bright fireballs", 11.5f, SUB).apply { setPadding(0, dp(2), dp(8), 0) })
+        perStormRow.addView(perStormCol, lp(0, WRAP, 1f))
+        perStormRow.addView(
+            toggle(perStorm) { on ->
+                perStorm = on
+                saveCfg()
+                perBack?.invalidate()
+            },
+            lp(dp(50), dp(28))
+        )
+        perCard.addView(perStormRow, lp(MATCH, WRAP))
+
+        root.addView(perCard, lp(MATCH, WRAP).apply { setMargins(0, dp(12), 0, 0) })
         return root
     }
 
